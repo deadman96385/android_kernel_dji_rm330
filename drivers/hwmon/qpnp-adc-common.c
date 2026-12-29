@@ -1744,6 +1744,121 @@ int32_t qpnp_adc_scale_therm_pu2(struct qpnp_vadc_chip *chip,
 }
 EXPORT_SYMBOL(qpnp_adc_scale_therm_pu2);
 
+static const struct qpnp_vadc_map_pt adcmap_10k_3380_ntc_1875_vref[] = {
+	{ 1794, -40000 },
+	{ 1764, -35000 },
+	{ 1730, -30000 },
+	{ 1691, -25000 },
+	{ 1644, -20000 },
+	{ 1589, -15000 },
+	{ 1527, -10000 },
+	{ 1456, -5000 },
+	{ 1379, 0 },
+	{ 1296, 5000 },
+	{ 1208, 10000 },
+	{ 1118, 15000 },
+	{ 1027, 20000 },
+	{ 938, 25000 },
+	{ 850, 30000 },
+	{ 767, 35000 },
+	{ 688, 40000 },
+	{ 614, 45000 },
+	{ 548, 50000 },
+	{ 487, 55000 },
+	{ 433, 60000 },
+	{ 383, 65000 },
+	{ 339, 70000 },
+	{ 301, 75000 },
+	{ 267, 80000 },
+	{ 236, 85000 },
+	{ 210, 90000 },
+	{ 186, 95000 },
+	{ 166, 100000 },
+	{ 147, 105000 },
+	{ 132, 110000 },
+	{ 118, 115000 },
+	{ 106, 120000 },
+	{ 94, 125000 },
+};
+
+static const struct qpnp_vadc_map_pt adcmap_10k_3380_ntc[] = {
+	{ 1722, -40000 },
+	{ 1694, -35000 },
+	{ 1661, -30000 },
+	{ 1623, -25000 },
+	{ 1578, -20000 },
+	{ 1526, -15000 },
+	{ 1465, -10000 },
+	{ 1398, -5000 },
+	{ 1324, 0 },
+	{ 1244, 5000 },
+	{ 1160, 10000 },
+	{ 1074, 15000 },
+	{ 986, 20000 },
+	{ 900, 25000 },
+	{ 816, 30000 },
+	{ 736, 35000 },
+	{ 661, 40000 },
+	{ 590, 45000 },
+	{ 526, 50000 },
+	{ 468, 55000 },
+	{ 415, 60000 },
+	{ 368, 65000 },
+	{ 326, 70000 },
+	{ 289, 75000 },
+	{ 256, 80000 },
+	{ 227, 85000 },
+	{ 201, 90000 },
+	{ 178, 95000 },
+	{ 159, 100000 },
+	{ 141, 105000 },
+	{ 127, 110000 },
+	{ 113, 115000 },
+	{ 102, 120000 },
+	{ 91, 125000 },
+};
+
+int32_t qpnp_adc_scale_therm_pu3(struct qpnp_vadc_chip *chip,
+		int32_t adc_code,
+		const struct qpnp_adc_properties *adc_properties,
+		const struct qpnp_vadc_chan_properties *chan_properties,
+		struct qpnp_vadc_result *adc_chan_result)
+{
+	int64_t therm_voltage = 0;
+
+	if (!chan_properties || !chan_properties->offset_gain_numerator ||
+		!chan_properties->offset_gain_denominator || !adc_properties)
+		return -EINVAL;
+
+	if (adc_properties->adc_hc) {
+		/* (code * vref_vadc (1.875V) * 1000) / (scale code * 1000) */
+		if (adc_code > QPNP_VADC_HC_MAX_CODE)
+			adc_code = 0;
+		therm_voltage = (int64_t) adc_code;
+		therm_voltage *= (int64_t) (adc_properties->adc_vdd_reference
+							* 1000);
+		therm_voltage = div64_s64(therm_voltage,
+				(adc_properties->full_scale_code * 1000));
+
+		qpnp_adc_map_voltage_temp(adcmap_10k_3380_ntc_1875_vref,
+			ARRAY_SIZE(adcmap_10k_3380_ntc_1875_vref),
+			therm_voltage, &adc_chan_result->physical);
+	} else {
+		qpnp_adc_scale_with_calib_param(adc_code,
+			adc_properties, chan_properties, &therm_voltage);
+
+		if (chan_properties->calib_type == CALIB_ABSOLUTE)
+			therm_voltage = div64_s64(therm_voltage, 1000);
+
+		qpnp_adc_map_voltage_temp(adcmap_10k_3380_ntc,
+			ARRAY_SIZE(adcmap_10k_3380_ntc),
+			therm_voltage, &adc_chan_result->physical);
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL(qpnp_adc_scale_therm_pu3);
+
 int32_t qpnp_adc_tm_scale_voltage_therm_pu2(struct qpnp_vadc_chip *chip,
 		const struct qpnp_adc_properties *adc_properties,
 					uint32_t reg, int64_t *result)
