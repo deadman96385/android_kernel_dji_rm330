@@ -197,6 +197,7 @@ struct ffs_epfile {
 	unsigned char			isoc;	/* P: ffs->eps_lock */
 
 	unsigned char			_pad;
+	bool				error;
 };
 
 struct ffs_buffer {
@@ -893,6 +894,8 @@ static ssize_t ffs_epfile_io(struct file *file, struct ffs_io_data *io_data)
 		if (file->f_flags & O_NONBLOCK)
 			return -EAGAIN;
 
+		if (epfile->error)
+			return -ENODEV;
 		ret = wait_event_interruptible(epfile->wait, (ep = epfile->ep));
 		if (ret)
 			return -EINTR;
@@ -985,15 +988,12 @@ static ssize_t ffs_epfile_io(struct file *file, struct ffs_io_data *io_data)
 		ret = -EINVAL;
 	} else if (!io_data->aio) {
 		DECLARE_COMPLETION_ONSTACK(done);
-		bool interrupted = false;
 
 		req = ep->req;
 		req->buf      = data;
 		req->length   = data_len;
-
-		req->context  = &done;
 		req->complete = ffs_epfile_io_complete;
-
+		req->context  = &done;
 		ret = usb_ep_queue(ep->ep, req, GFP_ATOMIC);
 		if (unlikely(ret < 0))
 			goto error_lock;
@@ -1009,12 +1009,13 @@ static ssize_t ffs_epfile_io(struct file *file, struct ffs_io_data *io_data)
 			 */
 			usb_ep_dequeue(ep->ep, req);
 			wait_for_completion(&done);
-			interrupted = ep->status < 0;
+			if (ep->status < 0) {
+				ret = -EINTR;
+				goto error_mutex;
+			}
 		}
 
-		if (interrupted)
-			ret = -EINTR;
-		else if (io_data->read && ep->status > 0)
+		if (io_data->read && ep->status > 0)
 			ret = __ffs_epfile_read_data(epfile, data, ep->status,
 						     &io_data->data);
 		else
@@ -1189,9 +1190,147 @@ ffs_epfile_release(struct inode *inode, struct file *file)
 	ENTER();
 
 	__ffs_epfile_read_buffer_free(epfile);
+	epfile->error = false;
 	ffs_data_closed(epfile->ffs);
 
 	return 0;
+}
+
+struct ffs_transfer {
+	void __user	*buffer;
+	__u32		length;
+	__u32		timeout;
+};
+
+#define FUNCTIONFS_TRANSFER		_IO('g', 5)
+#define FUNCTIONFS_SPEED	_IO('g', 7)
+
+static long ffs_epfile_transfer(struct file *file, char __user *buffer,
+				int length, unsigned int timeout)
+{
+	struct ffs_epfile *epfile = file->private_data;
+	struct usb_request *req;
+	struct ffs_ep *ep;
+	char *data = NULL;
+	bool read;
+	long ret;
+
+	ep = epfile->ep;
+	if (!ep) {
+		if (file->f_flags & O_NONBLOCK)
+			return -EAGAIN;
+		if (epfile->error)
+			return -ENODEV;
+		if (timeout) {
+			ret = wait_event_interruptible_timeout(epfile->wait,
+				(ep = epfile->ep),
+				msecs_to_jiffies(timeout));
+			if (ret < 0)
+				return -EINTR;
+			if (ret == 0)
+				return -ETIMEDOUT;
+		} else {
+			ret = wait_event_interruptible(epfile->wait,
+						       (ep = epfile->ep));
+			if (ret)
+				return -EINTR;
+		}
+	}
+
+	read = ep->ep->caps.dir_out;
+
+	ret = ffs_mutex_lock(&epfile->mutex, file->f_flags & O_NONBLOCK);
+	if (unlikely(ret))
+		goto error;
+
+	if (epfile->ep != ep) {
+		ret = -ESHUTDOWN;
+		goto error_mutex;
+	}
+
+	data = kmalloc(length, GFP_KERNEL);
+	if (unlikely(!data)) {
+		ret = -ENOMEM;
+		goto error_mutex;
+	}
+	if (!read && copy_from_user(data, buffer, length)) {
+		ret = -EFAULT;
+		goto error_mutex;
+	}
+
+	spin_lock_irq(&epfile->ffs->eps_lock);
+	if (epfile->ep != ep) {
+		ret = -ESHUTDOWN;
+		goto error_lock;
+	} else {
+		DECLARE_COMPLETION_ONSTACK(done);
+
+		req = ep->req;
+		req->buf      = data;
+		req->length   = length;
+		req->complete = ffs_epfile_io_complete;
+		req->context  = &done;
+		ret = usb_ep_queue(ep->ep, req, GFP_ATOMIC);
+		if (unlikely(ret < 0))
+			goto error_lock;
+		spin_unlock_irq(&epfile->ffs->eps_lock);
+
+		if (timeout) {
+			ret = wait_for_completion_interruptible_timeout(&done,
+				msecs_to_jiffies(timeout));
+			if (ret <= 0) {
+				spin_lock_irq(&epfile->ffs->eps_lock);
+				if (ep->ep) {
+					usb_ep_dequeue(ep->ep, req);
+					spin_unlock_irq(&epfile->ffs->eps_lock);
+					wait_for_completion(&done);
+stopped:
+					if (ep->status < 0) {
+						ret = ret ? -EINTR : -ETIMEDOUT;
+						goto error_mutex;
+					}
+				} else {
+					spin_unlock_irq(&epfile->ffs->eps_lock);
+					ret = ret ? -EINTR : -ETIMEDOUT;
+					goto error_mutex;
+				}
+			}
+		} else if (unlikely(wait_for_completion_interruptible(&done))) {
+			spin_lock_irq(&epfile->ffs->eps_lock);
+			if (!ep->ep) {
+				spin_unlock_irq(&epfile->ffs->eps_lock);
+				ret = -EINTR;
+				goto error_mutex;
+			}
+			usb_ep_dequeue(ep->ep, req);
+			spin_unlock_irq(&epfile->ffs->eps_lock);
+			wait_for_completion(&done);
+			ret = -1;
+			goto stopped;
+		}
+
+		ret = -ENODEV;
+		spin_lock_irq(&epfile->ffs->eps_lock);
+		if (ep->ep) {
+			if (read && ep->status > length) {
+				pr_warn("functionfs read size %d > requested size %llu\n",
+					(int)ret, (u64)length);
+				ep->status = length;
+			}
+			ret = ep->status;
+		}
+		spin_unlock_irq(&epfile->ffs->eps_lock);
+		if (read && ret > 0 && copy_to_user(buffer, data, ret))
+			ret = -ENOMEM;
+		goto error_mutex;
+	}
+error_lock:
+	spin_unlock_irq(&epfile->ffs->eps_lock);
+error_mutex:
+	mutex_unlock(&epfile->mutex);
+error:
+	kfree(data);
+	return ret;
 }
 
 static long ffs_epfile_ioctl(struct file *file, unsigned code,
@@ -1199,15 +1338,38 @@ static long ffs_epfile_ioctl(struct file *file, unsigned code,
 {
 	struct ffs_epfile *epfile = file->private_data;
 	int ret;
+	struct ffs_ep *ep;
 
 	ENTER();
 
 	if (WARN_ON(epfile->ffs->state != FFS_ACTIVE))
 		return -ENODEV;
 
+	if (code != FUNCTIONFS_TRANSFER && code != FUNCTIONFS_SPEED) {
+		ep = epfile->ep;
+		if (!ep) {
+			if (file->f_flags & O_NONBLOCK)
+				return -EAGAIN;
+			if (epfile->error)
+				return -ENODEV;
+			ret = wait_event_interruptible(epfile->wait,
+						       (ep = epfile->ep));
+			if (ret)
+				return -EINTR;
+		}
+	}
+
 	spin_lock_irq(&epfile->ffs->eps_lock);
+	if (code != FUNCTIONFS_TRANSFER && code != FUNCTIONFS_SPEED &&
+	    epfile->ep != ep) {
+		spin_unlock_irq(&epfile->ffs->eps_lock);
+		return -ESHUTDOWN;
+	}
 	if (likely(epfile->ep)) {
 		switch (code) {
+		case FUNCTIONFS_SPEED:
+			ret = epfile->ffs->gadget->speed;
+			break;
 		case FUNCTIONFS_FIFO_STATUS:
 			ret = usb_ep_fifo_status(epfile->ep->ep);
 			break;
@@ -1218,6 +1380,18 @@ static long ffs_epfile_ioctl(struct file *file, unsigned code,
 		case FUNCTIONFS_CLEAR_HALT:
 			ret = usb_ep_clear_halt(epfile->ep->ep);
 			break;
+		case FUNCTIONFS_TRANSFER:
+		{
+			struct ffs_transfer transfer;
+
+			spin_unlock_irq(&epfile->ffs->eps_lock);
+			/* Stock ignores a failed copy; the rest reads as zero. */
+			copy_from_user(&transfer, (void __user *)value,
+				       sizeof(transfer));
+			return ffs_epfile_transfer(file, transfer.buffer,
+						   transfer.length,
+						   transfer.timeout);
+		}
 		case FUNCTIONFS_ENDPOINT_REVMAP:
 			ret = epfile->ep->num;
 			break;
@@ -1660,6 +1834,8 @@ static void ffs_data_clear(struct ffs_data *ffs)
 {
 	ENTER();
 
+	pr_debug("%s: ffs->gadget= %pK, ffs->flags= %lu\n",
+				__func__, ffs->gadget, ffs->flags);
 	ffs_closed(ffs);
 
 	BUG_ON(ffs->gadget);
@@ -1825,6 +2001,7 @@ static void ffs_func_eps_disable(struct ffs_function *func)
 		++ep;
 
 		if (epfile) {
+			epfile->error = true;
 			epfile->ep = NULL;
 			__ffs_epfile_read_buffer_free(epfile);
 			++epfile;
@@ -1845,14 +2022,12 @@ static int ffs_func_eps_enable(struct ffs_function *func)
 	spin_lock_irqsave(&func->ffs->eps_lock, flags);
 	do {
 		struct usb_endpoint_descriptor *ds;
-		struct usb_ss_ep_comp_descriptor *comp_desc = NULL;
-		int needs_comp_desc = false;
 		int desc_idx;
+		enum usb_device_speed speed = ffs->gadget->speed;
 
-		if (ffs->gadget->speed == USB_SPEED_SUPER) {
+		if (speed == USB_SPEED_SUPER)
 			desc_idx = 2;
-			needs_comp_desc = true;
-		} else if (ffs->gadget->speed == USB_SPEED_HIGH)
+		else if (speed == USB_SPEED_HIGH)
 			desc_idx = 1;
 		else
 			desc_idx = 0;
@@ -1870,11 +2045,13 @@ static int ffs_func_eps_enable(struct ffs_function *func)
 		ep->ep->driver_data = ep;
 		ep->ep->desc = ds;
 
-		if (needs_comp_desc) {
-			comp_desc = (struct usb_ss_ep_comp_descriptor *)(ds +
-					USB_DT_ENDPOINT_SIZE);
-			ep->ep->maxburst = comp_desc->bMaxBurst + 1;
-			ep->ep->comp_desc = comp_desc;
+		if (speed == USB_SPEED_SUPER) {
+			struct usb_ss_ep_comp_descriptor *comp;
+
+			comp = (struct usb_ss_ep_comp_descriptor *)
+				(ds + USB_DT_ENDPOINT_SIZE);
+			ep->ep->maxburst = comp->bMaxBurst + 1;
+			ep->ep->comp_desc = comp;
 		}
 
 		ret = usb_ep_enable(ep->ep);
@@ -3389,9 +3566,8 @@ static struct config_item_type ffs_func_type = {
 
 static void ffs_free_inst(struct usb_function_instance *f)
 {
-	struct f_fs_opts *opts;
+	struct f_fs_opts *opts = to_f_fs_opts(f);
 
-	opts = to_f_fs_opts(f);
 	ffs_dev_lock();
 	_ffs_free_dev(opts->dev);
 	ffs_dev_unlock();
@@ -3707,14 +3883,16 @@ static void ffs_closed(struct ffs_data *ffs)
 {
 	struct ffs_dev *ffs_obj;
 	struct f_fs_opts *opts;
-	struct config_item *ci;
+	struct config_item *item;
 
 	ENTER();
 	ffs_dev_lock();
 
 	ffs_obj = ffs->private_data;
-	if (!ffs_obj)
-		goto done;
+	if (!ffs_obj) {
+		ffs_dev_unlock();
+		return;
+	}
 
 	ffs_obj->desc_ready = false;
 	ffs_obj->ffs_data = NULL;
@@ -3723,23 +3901,24 @@ static void ffs_closed(struct ffs_data *ffs)
 	    ffs_obj->ffs_closed_callback)
 		ffs_obj->ffs_closed_callback(ffs);
 
-	if (ffs_obj->opts)
+	if (ffs_obj->opts) {
 		opts = ffs_obj->opts;
-	else
-		goto done;
+	} else {
+		ffs_dev_unlock();
+		return;
+	}
 
 	if (opts->no_configfs || !opts->func_inst.group.cg_item.ci_parent
-	    || !atomic_read(&opts->func_inst.group.cg_item.ci_kref.refcount))
-		goto done;
+	    || !atomic_read(&opts->func_inst.group.cg_item.ci_kref.refcount)) {
+		ffs_dev_unlock();
+		return;
+	}
 
-	ci = opts->func_inst.group.cg_item.ci_parent->ci_parent;
+	item = opts->func_inst.group.cg_item.ci_parent->ci_parent;
 	ffs_dev_unlock();
 
 	if (test_bit(FFS_FL_BOUND, &ffs->flags))
-		unregister_gadget_item(ci);
-	return;
-done:
-	ffs_dev_unlock();
+		unregister_gadget_item(item);
 }
 
 /* Misc helper functions ****************************************************/
