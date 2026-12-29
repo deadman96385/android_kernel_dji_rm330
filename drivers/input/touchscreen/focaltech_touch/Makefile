@@ -1,17 +1,12 @@
-#
-# Makefile for the focaltech touchscreen drivers.
-#
+# FocalTech SPI and factory diagnostics.
+obj-y += focaltech_core.o focaltech_ex_fun.o focaltech_ex_mode.o
+obj-y += focaltech_gesture.o focaltech_esdcheck.o focaltech_point_report_check.o
+obj-y += focaltech_test/ focaltech_payloads.o focaltech_flash.o focaltech_spi.o
 
-# Each configuration option enables a list of files.
-
-obj-$(CONFIG_TOUCHSCREEN_FTS)	+=  focaltech_core.o
-obj-$(CONFIG_TOUCHSCREEN_FTS)	+=  focaltech_ex_fun.o
-obj-$(CONFIG_TOUCHSCREEN_FTS)	+=  focaltech_ex_mode.o
-obj-$(CONFIG_TOUCHSCREEN_FTS)	+=  focaltech_flash.o
-obj-$(CONFIG_TOUCHSCREEN_FTS)	+=  focaltech_gesture.o
-obj-$(CONFIG_TOUCHSCREEN_FTS)	+=  focaltech_esdcheck.o
-obj-$(CONFIG_TOUCHSCREEN_FTS)	+=  focaltech_i2c.o
-obj-$(CONFIG_TOUCHSCREEN_FTS)	+=  focaltech_sensor.o
-obj-$(CONFIG_TOUCHSCREEN_FTS)	+=  focaltech_point_report_check.o
-obj-$(CONFIG_TOUCHSCREEN_FTS)	+=  focaltech_flash/
-
+# Firmware images that the driver loads into the touch controller.
+targets += fw_file.inc fw_file2.inc
+quiet_cmd_fts_data = BIN2C   $@
+      cmd_fts_data = test "$$(wc -c < $<)" -eq 180224 && scripts/basic/bin2c < $< > $@
+$(obj)/fw_file.inc $(obj)/fw_file2.inc: $(obj)/%.inc: $(srctree)/firmware/focaltech/%.bin scripts/basic/bin2c FORCE
+	$(call if_changed,fts_data)
+$(obj)/focaltech_payloads.o: $(obj)/fw_file.inc $(obj)/fw_file2.inc

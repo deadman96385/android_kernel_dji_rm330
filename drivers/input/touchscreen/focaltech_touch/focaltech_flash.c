@@ -38,7 +38,7 @@
 /*****************************************************************************
 * Private constant and macro definitions using #define
 *****************************************************************************/
-#define FTS_FW_REQUEST_SUPPORT                      1
+#define FTS_FW_REQUEST_SUPPORT 0
 /* Example: focaltech_ts_fw_tianma.bin */
 #if FTS_AUTO_UPGRADE_EN
 #define FTS_FW_NAME_PREX_WITH_REQUEST               "focaltech_ts_fw_"
@@ -57,19 +57,12 @@
 /*****************************************************************************
 * Global variable or extern global variabls/functions
 *****************************************************************************/
-u8 fw_file[] = {
-};
-
-u8 fw_file2[] = {
-};
-
-u8 fw_file3[] = {
-};
+extern u8 fw_file[180224];
+extern u8 fw_file2[180224];
 
 struct upgrade_module module_list[] = {
-    {FTS_MODULE_ID, FTS_MODULE_NAME, fw_file, sizeof(fw_file)},
-    {FTS_MODULE2_ID, FTS_MODULE2_NAME, fw_file2, sizeof(fw_file2)},
-    {FTS_MODULE3_ID, FTS_MODULE3_NAME, fw_file3, sizeof(fw_file3)},
+    {0, "", fw_file, sizeof(fw_file)},
+    {1, "", fw_file2, sizeof(fw_file2)},
 };
 
 struct upgrade_setting_nf upgrade_setting_list[] = {
@@ -85,7 +78,6 @@ struct upgrade_setting_nf upgrade_setting_list[] = {
     {0xF0, 0xC6, 0, (84 * 1024),  (128 * 1024), 0xA5, 0x01, 8,  0, 2, 0, 1, 0},
     {0x56, 0x62, 0, (128 * 1024), (128 * 1024), 0xA5, 0x01, 8,  0, 4, 0, 0, 5},
     {0x82, 0x05, 0, (120 * 1024), (128 * 1024), 0xA5, 0x01, 8,  0, 2, 0, 0, 0},
-    {0x80, 0x57, 0, (84 * 1024),  (128 * 1024), 0xA5, 0x01, 8,  0, 2, 0, 1, 0},
 };
 
 struct fts_upgrade *fwupgrade;
@@ -700,9 +692,7 @@ static int fts_fw_download(const u8 *buf, u32 len, bool need_reset)
 
     upg->ts_data->fw_loading = 1;
     fts_irq_disable();
-#if FTS_ESDCHECK_EN
     fts_esdcheck_switch(upg->ts_data, DISABLE);
-#endif
 
     for (i = 0; i < 3; i++) {
         FTS_INFO("fw download times:%d", i + 1);
@@ -716,9 +706,7 @@ static int fts_fw_download(const u8 *buf, u32 len, bool need_reset)
         goto err_fw_download;
     }
 
-#if FTS_ESDCHECK_EN
     fts_esdcheck_switch(upg->ts_data, ENABLE);
-#endif
 
     ret = 0;
 err_fw_download:
@@ -1021,7 +1009,6 @@ int fts_fw_recovery(void)
     }
 
     upg->ts_data->fw_is_running = false;
-  if (!upg->ts_data->force_reflash) {
     ret = fts_check_bootid();
     if (ret < 0) {
         FTS_ERROR("check boot id fail");
@@ -1043,7 +1030,6 @@ int fts_fw_recovery(void)
     }
 
     FTS_INFO("abnormal situation,need download fw");
-  } //!force_reflash
 
     ret = fts_fw_resume(false);
     if (ret < 0) {
@@ -1086,43 +1072,6 @@ static int fts_fwupg_get_module_info(struct fts_upgrade *upg)
     }
 
     upg->module_info = info;
-    return 0;
-}
-
-int fts_fw_update_vendor_name(const char* name) {
-    struct fts_upgrade *upg = fwupgrade;
-    char* pos;
-    int len;
-
-    FTS_FUNC_ENTER();
-    if (!upg) {
-        FTS_ERROR("fwupgrade null");
-        return -EINVAL;
-    }
-
-    if (!upg->module_info) {
-        FTS_INFO("upgrade get module_info");
-        fts_fwupg_get_module_info(upg);
-    }
-
-    if (!upg->module_info) {
-        FTS_ERROR("upgrade module_info init fail");
-        return -EINVAL;
-    }
-
-    len = strlen(name);
-    if (len > FILE_NAME_LENGTH) {
-        FTS_ERROR("vendor name is too long");
-        return -EINVAL;
-    }
-    pos = strstr(name, ".bin");
-    if (pos == NULL)
-        snprintf(upg->module_info->vendor_name, FILE_NAME_LENGTH, "%s", name);
-    else {
-        len = len - strlen(".bin");
-        snprintf(upg->module_info->vendor_name, len + 1, "%s", name);
-    }
-    FTS_INFO("upgrade name=%s", name);
     return 0;
 }
 
@@ -1280,6 +1229,8 @@ static void fts_fwupg_work(struct work_struct *work)
     }
 }
 
+extern int get_panel_type(void);
+
 int fts_fwupg_init(struct fts_ts_data *ts_data)
 {
     int i = 0;
@@ -1287,7 +1238,6 @@ int fts_fwupg_init(struct fts_ts_data *ts_data)
     int setting_count =
         sizeof(upgrade_setting_list) / sizeof(upgrade_setting_list[0]);
 
-    FTS_FUNC_ENTER();
     FTS_INFO("fw upgrade init function");
     if (!ts_data || !ts_data->ts_workqueue) {
         FTS_ERROR("ts_data/workqueue is NULL, can't run upgrade function");
@@ -1305,6 +1255,7 @@ int fts_fwupg_init(struct fts_ts_data *ts_data)
         return -ENOMEM;
     }
 
+    fwupgrade->module_id = get_panel_type();
     if (1 == setting_count) {
         fwupgrade->setting_nf = setting;
     } else {
@@ -1326,15 +1277,12 @@ int fts_fwupg_init(struct fts_ts_data *ts_data)
         return -ENODATA;
     }
 
-#if FTS_ESDCHECK_EN
     fts_esdcheck_switch(ts_data, DISABLE);
-#endif
 
     fwupgrade->ts_data = ts_data;
     INIT_WORK(&ts_data->fwupg_work, fts_fwupg_work);
     queue_work(ts_data->ts_workqueue, &ts_data->fwupg_work);
 
-    FTS_FUNC_EXIT();
     return 0;
 }
 

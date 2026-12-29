@@ -34,8 +34,8 @@
 /*****************************************************************************
 * Macro definitions using #define
 *****************************************************************************/
-#define FTS_INI_FILE_PATH                       "/vendor/firmware/"
-#define FTS_OUT_FILE_PATH                       "/data/vendor/touchrec/"
+#define FTS_INI_FILE_PATH "/mnt/sdcard/"
+#define FTS_OUT_FILE_PATH FTS_INI_FILE_PATH
 #define FTS_CSV_FILE_NAME                       "testdata.csv"
 #define FTS_TXT_FILE_NAME                       "testresult.txt"
 #define FTS_LIMIT_FILE_NAME                     "csot_focal_test_limits.ini"
@@ -53,7 +53,7 @@
 #define CSV_BUFFER_LEN                          (1024*80*5)
 #define TXT_BUFFER_LEN                          (1024*80*5)
 
-#define TEST_SAVE_FAIL_RESULT                   1
+#define TEST_SAVE_FAIL_RESULT 0
 
 /*-----------------------------------------------------------
 Test Status
@@ -356,9 +356,6 @@ struct mc_sc_threshold_b {
     int mcap_cmb_max;
 
     int noise_max;
-    int noise_framenum;
-    int noise_mode;
-    int noise_polling;
 };
 
 struct mc_sc_threshold {
@@ -519,7 +516,6 @@ struct fts_test {
     int code1;
     int code2;
     int offset;
-    int null_noise_max;
     union {
         struct incell_test incell;
         struct mc_sc_test mc_sc;
@@ -631,7 +627,7 @@ enum csv_itemcode_sc {
 /*****************************************************************************
 * Global variable or extern global variabls/functions
 *****************************************************************************/
-extern struct test_funcs test_func_ft5662;
+extern struct test_funcs test_func_ft7131;
 
 extern struct fts_test *fts_ftest;
 
