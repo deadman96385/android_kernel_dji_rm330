@@ -50,6 +50,7 @@ static const char *kobject_actions[] = {
 	[KOBJ_MOVE] =		"move",
 	[KOBJ_ONLINE] =		"online",
 	[KOBJ_OFFLINE] =	"offline",
+	[KOBJ_LOW_SPEED_SDCARD] = "low_speed_sdcard",
 };
 
 /**

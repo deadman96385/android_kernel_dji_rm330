@@ -26,6 +26,8 @@
 #include "sdio_cis.h"
 #include "bus.h"
 
+extern int sdcard_speed_type;
+
 #define to_mmc_driver(d)	container_of(d, struct mmc_driver, drv)
 
 static ssize_t type_show(struct device *dev,
@@ -325,6 +327,7 @@ int mmc_add_card(struct mmc_card *card)
 	int ret;
 	const char *type;
 	const char *uhs_bus_speed_mode = "";
+	int is_sd = 0;
 	static const char *const uhs_speeds[] = {
 		[UHS_SDR12_BUS_SPEED] = "SDR12 ",
 		[UHS_SDR25_BUS_SPEED] = "SDR25 ",
@@ -342,6 +345,7 @@ int mmc_add_card(struct mmc_card *card)
 		break;
 	case MMC_TYPE_SD:
 		type = "SD";
+		is_sd = 1;
 		if (mmc_card_blockaddr(card)) {
 			if (mmc_card_ext_capacity(card))
 				type = "SDXC";
@@ -365,6 +369,20 @@ int mmc_add_card(struct mmc_card *card)
 	if (mmc_card_uhs(card) &&
 		(card->sd_bus_speed < ARRAY_SIZE(uhs_speeds)))
 		uhs_bus_speed_mode = uhs_speeds[card->sd_bus_speed];
+
+	if (is_sd) {
+		if (card->sd_bus_speed == UHS_SDR104_BUS_SPEED) {
+			sdcard_speed_type = 2;
+		} else {
+			char *env[2];
+
+			sdcard_speed_type = 1;
+			env[0] = "low_speed_sdcard";
+			env[1] = NULL;
+			kobject_uevent_env(&card->dev.kobj, KOBJ_LOW_SPEED_SDCARD, env);
+			return -EINVAL;
+		}
+	}
 
 	if (mmc_host_is_spi(card->host)) {
 		pr_info("%s: new %s%s%s card on SPI\n",
