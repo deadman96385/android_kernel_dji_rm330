@@ -1428,6 +1428,9 @@ int sps_bam_pipe_transfer_one(struct sps_bam *dev,
 			BAM_ID(dev), pipe_index,
 			(void *)(long)addr, size, flags);
 
+	if (!pipe)
+		return SPS_ERROR;
+
 	/* Is this a BAM-to-BAM or satellite connection? */
 	if ((pipe->state & (BAM_STATE_BAM2BAM | BAM_STATE_REMOTE))) {
 		SPS_ERR(dev, "sps:Transfer on BAM-to-BAM: BAM %pa pipe %d\n",
