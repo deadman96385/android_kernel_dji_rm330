@@ -74,7 +74,7 @@ static void typec_stay_awake(struct typec_wakeup_source *source)
 {
 	if (!__test_and_set_bit(0, &source->enabled)) {
 		__pm_stay_awake(&source->source);
-		pr_debug("enabled source %s\n", source->source.name);
+		pr_info("enabled source %s\n", source->source.name);
 	}
 }
 
@@ -82,7 +82,7 @@ static void typec_relax(struct typec_wakeup_source *source)
 {
 	if (__test_and_clear_bit(0, &source->enabled)) {
 		__pm_relax(&source->source);
-		pr_debug("disabled source %s\n", source->source.name);
+		pr_info("disabled source %s\n", source->source.name);
 	}
 }
 
@@ -113,6 +113,8 @@ struct qpnp_typec_chip {
 	int			ssmux_gpio;
 	enum of_gpio_flags	gpio_flag;
 	int			typec_state;
+
+	int			vbus_gpio;
 
 	/* Dual role support */
 	bool				role_reversal_supported;
@@ -172,7 +174,7 @@ static int qpnp_typec_read(struct qpnp_typec_chip *chip, u8 *val, u16 addr,
 	return rc;
 }
 
-static int qpnp_typec_masked_write(struct qpnp_typec_chip *chip, u16 base,
+static int noinline qpnp_typec_masked_write(struct qpnp_typec_chip *chip, u16 base,
 			u8 mask, u8 val)
 {
 	u8 reg;
@@ -189,7 +191,7 @@ static int qpnp_typec_masked_write(struct qpnp_typec_chip *chip, u16 base,
 	reg &= ~mask;
 	reg |= val & mask;
 
-	pr_debug("addr = 0x%x writing 0x%x\n", base, reg);
+	pr_err(" LSJ addr = 0x%x writing 0x%x\n", base, reg);
 
 	rc = __qpnp_typec_write(chip, &reg, base, 1);
 	if (rc) {
@@ -309,23 +311,38 @@ static int qpnp_typec_configure_ssmux(struct qpnp_typec_chip *chip,
 	return 0;
 }
 
+/* Fixed switch-control address used by the controller for Type-C enable. */
+#define TYPEC_ENABLE_REG		0xbf52
+#define TYPEC_ENABLE_BIT		BIT(7)
 #define UFP_EN_BIT			BIT(5)
 #define DFP_EN_BIT			BIT(4)
 #define FORCE_MODE_MASK			TYPEC_MASK(5, 4)
-static int qpnp_typec_force_mode(struct qpnp_typec_chip *chip, int mode)
+static int noinline qpnp_typec_force_mode(struct qpnp_typec_chip *chip, int mode)
 {
 	int rc = 0;
 	u8 reg = (mode == DUAL_ROLE_PROP_MODE_UFP) ? UFP_EN_BIT
 			: (mode == DUAL_ROLE_PROP_MODE_DFP) ? DFP_EN_BIT : 0x0;
 
+	/* The controller logs the requested mode but always selects DFP. */
+	pr_err("LSJ reg = %x\n", reg);
 	if (chip->force_mode != mode) {
-		rc = qpnp_typec_masked_write(chip,
-			TYPEC_SW_CTL_REG(chip->base), FORCE_MODE_MASK, reg);
+		rc = qpnp_typec_masked_write(chip, TYPEC_ENABLE_REG, TYPEC_ENABLE_BIT, 0);
+		if (rc)
+			pr_err("Disable typeC failed, rc=%d\n", rc);
+		else
+			/* The stock success log also passes the return value. */
+			pr_err("Disable typeC success\n", rc);
+
+		qpnp_typec_masked_write(chip, TYPEC_SW_CTL_REG(chip->base),
+					DFP_EN_BIT, DFP_EN_BIT);
+		rc = qpnp_typec_masked_write(chip, TYPEC_ENABLE_REG,
+					 TYPEC_ENABLE_BIT, TYPEC_ENABLE_BIT);
 		if (rc) {
-			pr_err("Failed to force typeC mode rc=%d\n", rc);
+			pr_err("enable typeC failed, rc=%d\n", rc);
 		} else {
+			pr_err("enable typeC success\n");
 			chip->force_mode = mode;
-			pr_debug("Forced mode: %s\n",
+			pr_info("Forced mode: %s\n",
 					mode_text[chip->force_mode]);
 		}
 	}
@@ -333,11 +350,23 @@ static int qpnp_typec_force_mode(struct qpnp_typec_chip *chip, int mode)
 	return rc;
 }
 
+int cc_state = OPEN;
+
+static ssize_t show_cc_state(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	return sprintf(buf, "%d\n", cc_state);
+}
+
+static DEVICE_ATTR(cc_state, 0600, show_cc_state, NULL);
+
 static int qpnp_typec_handle_usb_insertion(struct qpnp_typec_chip *chip, u8 reg)
 {
 	int rc;
 	enum cc_line_state cc_line_state;
 
+	pr_err("LSJ usb_insertion\n");
+	qpnp_typec_force_mode(chip, DUAL_ROLE_PROP_MODE_DFP);
 	cc_line_state = (reg & TYPEC_CCOUT_OPEN_BIT) ?
 		OPEN : (reg & TYPEC_CCOUT_BIT) ? CC_2 : CC_1;
 	rc = qpnp_typec_configure_ssmux(chip, cc_line_state);
@@ -347,8 +376,9 @@ static int qpnp_typec_handle_usb_insertion(struct qpnp_typec_chip *chip, u8 reg)
 	}
 
 	chip->cc_line_state = cc_line_state;
+	cc_state = cc_line_state;
 
-	pr_debug("CC_line state = %d\n", cc_line_state);
+	pr_err("CC_line state = %d\n", cc_line_state);
 
 	return 0;
 }
@@ -363,6 +393,7 @@ static int qpnp_typec_handle_detach(struct qpnp_typec_chip *chip)
 		return rc;
 	}
 
+	cc_state = OPEN;
 	chip->cc_line_state = OPEN;
 	chip->current_ma = 0;
 	chip->typec_state = POWER_SUPPLY_TYPE_UNKNOWN;
@@ -371,7 +402,7 @@ static int qpnp_typec_handle_detach(struct qpnp_typec_chip *chip)
 	if (rc)
 		pr_err("failed to set TYPEC MODE on battery psy rc=%d\n", rc);
 
-	pr_debug("CC_line state = %d current_ma = %d in_force_mode = %d\n",
+	pr_info("CC_line state = %d current_ma = %d in_force_mode = %d\n",
 			chip->cc_line_state, chip->current_ma,
 			chip->in_force_mode);
 
@@ -395,7 +426,7 @@ static irqreturn_t vrd_changed_handler(int irq, void *_chip)
 	u8 reg;
 	struct qpnp_typec_chip *chip = _chip;
 
-	pr_debug("vrd changed triggered\n");
+	pr_info("vrd changed triggered\n");
 
 	mutex_lock(&chip->typec_lock);
 	rc = qpnp_typec_read(chip, &reg, TYPEC_UFP_STATUS_REG(chip->base), 1);
@@ -416,7 +447,7 @@ static irqreturn_t vrd_changed_handler(int irq, void *_chip)
 					rc);
 	}
 
-	pr_debug("UFP status reg = 0x%x old current = %dma new current = %dma\n",
+	pr_info("UFP status reg = 0x%x old current = %dma new current = %dma\n",
 			reg, old_current, chip->current_ma);
 
 out:
@@ -437,7 +468,7 @@ static irqreturn_t ufp_detect_handler(int irq, void *_chip)
 	u8 reg;
 	struct qpnp_typec_chip *chip = _chip;
 
-	pr_debug("ufp detect triggered\n");
+	pr_info("ufp detect triggered\n");
 
 	mutex_lock(&chip->typec_lock);
 	rc = qpnp_typec_read(chip, &reg, TYPEC_UFP_STATUS_REG(chip->base), 1);
@@ -463,7 +494,7 @@ static irqreturn_t ufp_detect_handler(int irq, void *_chip)
 	if (chip->dr_inst)
 		dual_role_instance_changed(chip->dr_inst);
 
-	pr_debug("UFP status reg = 0x%x current = %dma\n",
+	pr_info("UFP status reg = 0x%x current = %dma\n",
 			reg, chip->current_ma);
 
 out:
@@ -476,7 +507,7 @@ static irqreturn_t ufp_detach_handler(int irq, void *_chip)
 	int rc;
 	struct qpnp_typec_chip *chip = _chip;
 
-	pr_debug("ufp detach triggered\n");
+	pr_info("ufp detach triggered\n");
 
 	mutex_lock(&chip->typec_lock);
 	rc = qpnp_typec_handle_detach(chip);
@@ -494,7 +525,7 @@ static irqreturn_t dfp_detect_handler(int irq, void *_chip)
 	u8 reg[2];
 	struct qpnp_typec_chip *chip = _chip;
 
-	pr_debug("dfp detect trigerred\n");
+	pr_info("dfp detect trigerred\n");
 
 	mutex_lock(&chip->typec_lock);
 	rc = qpnp_typec_read(chip, reg, TYPEC_UFP_STATUS_REG(chip->base), 2);
@@ -523,7 +554,11 @@ static irqreturn_t dfp_detect_handler(int irq, void *_chip)
 	if (chip->dr_inst)
 		dual_role_instance_changed(chip->dr_inst);
 
-	pr_debug("UFP status reg = 0x%x DFP status reg = 0x%x\n",
+	rc = gpio_direction_output(chip->vbus_gpio, 1);
+	if (rc)
+		pr_err("failed to enable typec vbus output\n");
+
+	pr_info("UFP status reg = 0x%x DFP status reg = 0x%x\n",
 			reg[0], reg[1]);
 
 out:
@@ -536,12 +571,16 @@ static irqreturn_t dfp_detach_handler(int irq, void *_chip)
 	int rc;
 	struct qpnp_typec_chip *chip = _chip;
 
-	pr_debug("dfp detach triggered\n");
+	pr_info("dfp detach triggered\n");
 
 	mutex_lock(&chip->typec_lock);
 	rc = qpnp_typec_handle_detach(chip);
 	if (rc)
 		pr_err("failed to handle DFP detach rc=%d\n", rc);
+
+	rc = gpio_direction_output(chip->vbus_gpio, 0);
+	if (rc)
+		pr_err("failed to disable typec vbus output\n");
 
 	mutex_unlock(&chip->typec_lock);
 
@@ -553,7 +592,7 @@ static irqreturn_t vbus_err_handler(int irq, void *_chip)
 	int rc;
 	struct qpnp_typec_chip *chip = _chip;
 
-	pr_debug("vbus_err triggered\n");
+	pr_info("vbus_err triggered\n");
 
 	mutex_lock(&chip->typec_lock);
 	rc = qpnp_typec_handle_detach(chip);
@@ -598,7 +637,23 @@ static int qpnp_typec_parse_dt(struct qpnp_typec_chip *chip)
 
 	chip->role_reversal_supported = of_property_read_bool(node,
 					"qcom,role-reversal-supported");
-	return 0;
+
+	chip->vbus_gpio = of_get_named_gpio(node, "vbus-gpio", 0);
+	if (!gpio_is_valid(chip->vbus_gpio)) {
+		if (chip->vbus_gpio != -EPROBE_DEFER)
+			pr_err("failed to get vbus control gpio: %d\n",
+			       chip->vbus_gpio);
+		return chip->vbus_gpio;
+	}
+	rc = devm_gpio_request(chip->dev, chip->vbus_gpio, "typc_vbus_enable_gpio");
+	if (rc) {
+		pr_err("failed to request vbus control gpio: %d\n", rc);
+		return rc;
+	}
+	rc = gpio_direction_output(chip->vbus_gpio, 0);
+	if (rc)
+		pr_err("failed to set vbus control gpio initial state to low\n");
+	return rc;
 }
 
 static int qpnp_typec_determine_initial_status(struct qpnp_typec_chip *chip)
@@ -611,7 +666,7 @@ static int qpnp_typec_determine_initial_status(struct qpnp_typec_chip *chip)
 		pr_err("failed to read RT status reg rc=%d\n", rc);
 		return rc;
 	}
-	pr_debug("RT status reg = 0x%x\n", rt_reg);
+	pr_info("RT status reg = 0x%x\n", rt_reg);
 
 	chip->cc_line_state = OPEN;
 	chip->typec_state = POWER_SUPPLY_TYPE_UNKNOWN;
@@ -708,7 +763,7 @@ static void qpnp_typec_role_check_work(struct work_struct *work)
 	switch (chip->force_mode) {
 	case DUAL_ROLE_PROP_MODE_UFP:
 		if (chip->typec_state != POWER_SUPPLY_TYPE_UFP) {
-			pr_debug("Role-reversal not latched to UFP in %d msec resetting to DRP mode\n",
+			pr_info("Role-reversal not latched to UFP in %d msec resetting to DRP mode\n",
 					ROLE_REVERSAL_DELAY_MS);
 			rc = qpnp_typec_force_mode(chip,
 						DUAL_ROLE_PROP_MODE_NONE);
@@ -719,7 +774,7 @@ static void qpnp_typec_role_check_work(struct work_struct *work)
 		break;
 	case DUAL_ROLE_PROP_MODE_DFP:
 		if (chip->typec_state != POWER_SUPPLY_TYPE_DFP) {
-			pr_debug("Role-reversal not latched to DFP in %d msec resetting to DRP mode\n",
+			pr_info("Role-reversal not latched to DFP in %d msec resetting to DRP mode\n",
 					ROLE_REVERSAL_DELAY_MS);
 			rc = qpnp_typec_force_mode(chip,
 						DUAL_ROLE_PROP_MODE_NONE);
@@ -729,7 +784,7 @@ static void qpnp_typec_role_check_work(struct work_struct *work)
 		chip->in_force_mode = false;
 		break;
 	default:
-		pr_debug("Already in DRP mode\n");
+		pr_info("Already in DRP mode\n");
 		break;
 	}
 	mutex_unlock(&chip->typec_lock);
@@ -773,7 +828,7 @@ static int qpnp_typec_dr_set_property(struct dual_role_phy_instance *dual_role,
 		/* Force role */
 		mutex_lock(&chip->typec_lock);
 		if (chip->in_force_mode) {
-			pr_debug("Already in mode transition skipping request\n");
+			pr_info("Already in mode transition skipping request\n");
 			mutex_unlock(&chip->typec_lock);
 			return 0;
 		}
@@ -795,7 +850,7 @@ static int qpnp_typec_dr_set_property(struct dual_role_phy_instance *dual_role,
 				chip->in_force_mode = true;
 			break;
 		default:
-			pr_debug("Invalid role(not DFP/UFP) %d\n", *val);
+			pr_info("Invalid role(not DFP/UFP) %d\n", *val);
 			rc = -EINVAL;
 		}
 		mutex_unlock(&chip->typec_lock);
@@ -812,7 +867,7 @@ static int qpnp_typec_dr_set_property(struct dual_role_phy_instance *dual_role,
 		}
 		break;
 	default:
-		pr_debug("Invalid DUAL ROLE request %d\n", prop);
+		pr_info("Invalid DUAL ROLE request %d\n", prop);
 		rc = -EINVAL;
 	}
 
@@ -873,6 +928,7 @@ static int qpnp_typec_probe(struct platform_device *pdev)
 	struct qpnp_typec_chip *chip;
 	struct power_supply_config typec_psy_cfg;
 
+	pr_err("LSJ typec_probe\n");
 	chip = devm_kzalloc(&pdev->dev, sizeof(struct qpnp_typec_chip),
 			GFP_KERNEL);
 	if (!chip)
@@ -953,6 +1009,12 @@ static int qpnp_typec_probe(struct platform_device *pdev)
 		} else {
 			chip->dr_inst->drv_data = chip;
 		}
+	}
+
+	rc = sysfs_create_file(&chip->dev->kobj, &dev_attr_cc_state.attr);
+	if (rc) {
+		pr_err("pty &dev_attr_cc_state.attr rc=%d\n", rc);
+		return -1;
 	}
 
 	/* All irqs */
