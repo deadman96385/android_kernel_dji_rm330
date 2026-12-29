@@ -219,4 +219,4 @@ static int __init mdss_wb_driver_init(void)
 	return rc;
 }
 
-module_init(mdss_wb_driver_init);
+device_initcall_sync(mdss_wb_driver_init);
