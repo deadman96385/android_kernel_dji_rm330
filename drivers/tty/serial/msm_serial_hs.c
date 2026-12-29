@@ -162,6 +162,7 @@ struct msm_hs_sps_ep_conn_data {
 
 struct msm_hs_tx {
 	bool dma_in_flight;    /* tx dma in progress */
+	bool timer_ready, started;
 	enum flush_reason flush;
 	wait_queue_head_t wait;
 	int tx_count;
@@ -313,6 +314,10 @@ static int msm_hs_ioctl(struct uart_port *uport, unsigned int cmd,
 		ret = msm_hs_request_clock_off(&msm_uport->uport);
 		break;
 	}
+	case 0x544D:
+		MSM_HS_INFO("%s():DJI compatiable for QCS8245 cmd=%d\n", __func__, cmd);
+		ret = 0;
+		break;
 	case MSM_GET_UART_CLOCK_STATUS: {
 		/* Return value 0 - UART CLOCK is OFF
 		 * Return value 1 - UART CLOCK is ON
@@ -1441,9 +1446,12 @@ static void msm_hs_submit_tx_locked(struct uart_port *uport)
 			&tx_buf->buf[tx_buf->tail], (u64)src_addr, tx_count);
 	sps_pipe_handle = tx->cons.pipe_handle;
 
-	/* Set 1 second timeout */
-	mod_timer(&tx->tx_timeout_timer,
-		jiffies + msecs_to_jiffies(MSEC_PER_SEC));
+	if (tx->timer_ready) {
+		printk("DJI: %s() timer_setup ok\n", __func__);
+		/* Set 1 second timeout */
+		mod_timer(&tx->tx_timeout_timer,
+			jiffies + msecs_to_jiffies(MSEC_PER_SEC));
+	}
 	/* Queue transfer request to SPS */
 	ret = sps_transfer_one(sps_pipe_handle, src_addr, tx_count,
 				msm_uport, flags);
@@ -1836,6 +1844,11 @@ static void msm_hs_start_tx_locked(struct uart_port *uport)
 	struct msm_hs_port *msm_uport = UARTDM_TO_MSM(uport);
 	struct msm_hs_tx *tx = &msm_uport->tx;
 
+	if (!tx->started) {
+		pr_err("fun: %s line: %d index:ttyHS%d mapbase : %pa ======\n", __func__, __LINE__, uport->line, &uport->mapbase);
+		return;
+	}
+
 	/* Bail if transfer in progress */
 	if (tx->flush < FLUSH_STOP || tx->dma_in_flight) {
 		MSM_HS_INFO("%s(): retry, flush %d, dma_in_flight %d\n",
@@ -1873,6 +1886,7 @@ static void msm_hs_sps_tx_callback(struct sps_event_notify *notify)
 		notify->data.transfer.iovec.flags);
 
 	del_timer(&msm_uport->tx.tx_timeout_timer);
+	msm_uport->tx.timer_ready = false;
 	MSM_HS_DBG("%s(): Queue kthread work", __func__);
 	kthread_queue_work(&msm_uport->tx.kworker, &msm_uport->tx.kwork);
 }
@@ -2607,6 +2621,7 @@ static int msm_hs_startup(struct uart_port *uport)
 	struct sps_pipe *sps_pipe_handle_tx = tx->cons.pipe_handle;
 	struct sps_pipe *sps_pipe_handle_rx = rx->prod.pipe_handle;
 
+	tx->started = false;
 	rfr_level = uport->fifosize;
 	if (rfr_level > 16)
 		rfr_level -= 16;
@@ -2736,6 +2751,7 @@ static int msm_hs_startup(struct uart_port *uport)
 	setup_timer(&(tx->tx_timeout_timer),
 			tx_timeout_handler,
 			(unsigned long) msm_uport);
+	tx->timer_ready = true;
 
 	/* Enable reading the current CTS, no harm even if CTS is ignored */
 	msm_uport->imr_reg |= UARTDM_ISR_CURRENT_CTS_BMSK;
@@ -2766,6 +2782,7 @@ static int msm_hs_startup(struct uart_port *uport)
 	spin_unlock_irqrestore(&uport->lock, flags);
 
 	msm_hs_resource_unvote(msm_uport);
+	tx->started = true;
 	return 0;
 
 sps_disconnect_rx:
@@ -3320,7 +3337,7 @@ static void  msm_serial_hs_rt_init(struct uart_port *uport)
 
 	MSM_HS_INFO("%s(): Enabling runtime pm", __func__);
 	pm_runtime_set_suspended(uport->dev);
-	pm_runtime_set_autosuspend_delay(uport->dev, 100);
+	pm_runtime_set_autosuspend_delay(uport->dev, -1);
 	pm_runtime_use_autosuspend(uport->dev);
 	mutex_lock(&msm_uport->mtx);
 	msm_uport->pm_state = MSM_HS_PM_SUSPENDED;
