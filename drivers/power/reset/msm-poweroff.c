@@ -109,7 +109,8 @@ module_param_call(download_mode, dload_set, param_get_int,
 static int panic_prep_restart(struct notifier_block *this,
 			      unsigned long event, void *ptr)
 {
-	in_panic = 1;
+	if (!IS_ENABLED(CONFIG_QCOM_PANIC_RESTART))
+		in_panic = 1;
 	return NOTIFY_DONE;
 }
 

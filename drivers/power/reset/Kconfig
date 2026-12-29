@@ -124,6 +124,13 @@ config QCOM_DLOAD_MODE
 	  make the kernel reboot on a kernel panic - that must be
 	  enabled via another mechanism.
 
+config QCOM_PANIC_RESTART
+	bool "Use the normal restart policy after a kernel panic"
+	depends on QCOM_DLOAD_MODE
+	help
+	  Keep the panic notifier registered. Use normal restart handling
+	  unless the caller has explicitly selected a different mode.
+
 config POWER_RESET_QNAP
 	bool "QNAP power-off driver"
 	depends on OF_GPIO && PLAT_ORION
