@@ -521,6 +521,16 @@ config NX30P6093
 	  usb_psy to disable CC detection on the event of any water/debris
 	  detected at USBIN.
 
+config BATTERY_DJI_PRIMARY
+	bool "DJI primary battery and AC supply"
+	depends on OF
+	help
+	  Register the primary battery and AC power supplies on controllers
+	  that publish readings through the DJI battery platform device.
+
+config BATTERY_DJI_EXTERNAL
+	bool "DJI external battery"
+
 source "drivers/power/supply/qcom/Kconfig"
 
 endif # POWER_SUPPLY
