@@ -57,6 +57,7 @@ enum kobject_action {
 	KOBJ_MOVE,
 	KOBJ_ONLINE,
 	KOBJ_OFFLINE,
+	KOBJ_LOW_SPEED_SDCARD,
 	KOBJ_MAX
 };
 
