@@ -12,36 +12,9 @@ config TOUCHSCREEN_HIMAX_INCELL
 	bool
 	default y if TOUCHSCREEN_HIMAX_COMMON
 
-config TOUCHSCREEN_HIMAX_IC_HX83192
-	bool "Himax HX83192 support"
-
-config TOUCHSCREEN_HIMAX_IC_HX83191
-	bool "Himax HX83191 support"
-
-config TOUCHSCREEN_HIMAX_IC_HX83113
-	bool "Himax HX83113 support"
-
 config TOUCHSCREEN_HIMAX_IC_HX83112
 	bool
 	default y if TOUCHSCREEN_HIMAX_INCELL
-
-config TOUCHSCREEN_HIMAX_IC_HX83111
-	bool "Himax HX83111 support"
-
-config TOUCHSCREEN_HIMAX_IC_HX83106
-	bool "Himax HX83106 support"
-
-config TOUCHSCREEN_HIMAX_IC_HX83108
-	bool "Himax HX83108 support"
-
-config TOUCHSCREEN_HIMAX_IC_HX83103
-	bool "Himax HX83103 support"
-
-config TOUCHSCREEN_HIMAX_IC_HX83102
-	bool "Himax HX83102 support"
-
-config TOUCHSCREEN_HIMAX_IC_HX83121
-	bool "Himax HX83121 support"
 
 config TOUCHSCREEN_HIMAX_DEBUG
 	bool "Himax debug interface"
@@ -52,16 +25,10 @@ config TOUCHSCREEN_HIMAX_INSPECT
 	help
 	  Build the Himax sensor matrix and threshold inspection routines.
 
-config TOUCHSCREEN_HIMAX_EMBEDDED_FIRMWARE
-	bool "Himax embedded firmware"
-
 config HMX_DB
 	bool "Himax Dragon Board regulator support"
 	depends on TOUCHSCREEN_HIMAX_COMMON && REGULATOR
 	help
 	  Use the Dragon Board regulator sequence for the Himax controller.
-
-config HIMAX_SUPPORT_KERNEL_419
-	bool "Himax support for kernel 4.19"
 
 endif

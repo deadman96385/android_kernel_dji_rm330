@@ -528,9 +528,6 @@ config BATTERY_DJI_PRIMARY
 	  Register the primary battery and AC power supplies on controllers
 	  that publish readings through the DJI battery platform device.
 
-config BATTERY_DJI_EXTERNAL
-	bool "DJI external battery"
-
 source "drivers/power/supply/qcom/Kconfig"
 
 endif # POWER_SUPPLY
