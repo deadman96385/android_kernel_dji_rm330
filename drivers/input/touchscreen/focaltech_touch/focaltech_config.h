@@ -182,7 +182,7 @@
 /*
  * choose your ic chip type of focaltech
  */
-#define FTS_CHIP_TYPE   _FT8726
+#define FTS_CHIP_TYPE   _FT7131
 
 /******************* Enables *********************/
 /*********** 1 to enable, 0 to disable ***********/
@@ -228,7 +228,7 @@
  * Pinctrl enable
  * default: disable
  */
-#define FTS_PINCTRL_EN                          0
+#define FTS_PINCTRL_EN 0
 
 /*
  * Customer power enable
@@ -243,7 +243,7 @@
 /*
  * auto upgrade
  */
-#define FTS_AUTO_UPGRADE_EN                     0
+#define FTS_AUTO_UPGRADE_EN 1
 
 /*
  * auto upgrade for lcd cfg
@@ -253,7 +253,7 @@
 /*
  * Numbers of modules support
  */
-#define FTS_GET_MODULE_NUM                      0
+#define FTS_GET_MODULE_NUM 2
 
 /*
  * module_id: mean vendor_id generally, also maybe gpio or lcm_id...

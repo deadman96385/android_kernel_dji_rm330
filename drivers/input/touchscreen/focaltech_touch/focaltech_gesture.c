@@ -483,6 +483,13 @@ int fts_gesture_init(struct fts_ts_data *ts_data)
     ts_data->gesture_bmode = GESTURE_BM_REG;
     ts_data->gesture_support = FTS_GESTURE_EN;
 
+    if ((ts_data->ic_info.ids.type <= 0x25)
+        || (ts_data->ic_info.ids.type == 0x87)
+        || (ts_data->ic_info.ids.type == 0x88)) {
+        FTS_INFO("ic type:0x%02x,GESTURE_BM_TOUCH", ts_data->ic_info.ids.type);
+        ts_data->touch_size += FTS_GESTURE_DATA_LEN;
+        ts_data->gesture_bmode = GESTURE_BM_TOUCH;
+    }
 
     FTS_FUNC_EXIT();
     return 0;

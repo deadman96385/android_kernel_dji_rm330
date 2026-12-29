@@ -3,7 +3,9 @@
 #
 menuconfig TOUCHSCREEN_FTS
 	bool "Focaltech Touchscreen"
-	depends on I2C
+	depends on SPI && FB && GPIOLIB && PROC_FS
+	select BUILD_BIN2C
+	select FW_LOADER
 	default n
 	help
 	  Say Y here if you have Focaltech touch panel.

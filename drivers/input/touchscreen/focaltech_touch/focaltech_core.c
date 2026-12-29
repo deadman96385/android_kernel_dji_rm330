@@ -339,6 +339,7 @@ static int fts_read_bootid(struct fts_ts_data *ts_data, u8 *id)
 * Output:
 * Return: return 0 if get correct ic information, otherwise return error code
 *****************************************************************************/
+
 static int fts_get_ic_information(struct fts_ts_data *ts_data)
 {
     int ret = 0;
@@ -348,43 +349,28 @@ static int fts_get_ic_information(struct fts_ts_data *ts_data)
     ts_data->ic_info.is_incell = FTS_CHIP_IDC;
     ts_data->ic_info.hid_supported = FTS_HID_SUPPORTTED;
 
-
-    do {
-        ret = fts_read_reg(FTS_REG_CHIP_ID, &chip_id[0]);
-        ret = fts_read_reg(FTS_REG_CHIP_ID2, &chip_id[1]);
-        if ((ret < 0) || (0x0 == chip_id[0]) || (0x0 == chip_id[1])) {
-            FTS_DEBUG("chip id read invalid, read:0x%02x%02x",
-                      chip_id[0], chip_id[1]);
-        } else {
-            ret = fts_get_chip_types(ts_data, chip_id[0], chip_id[1], VALID);
-            if (!ret)
-                break;
-            else
-                FTS_DEBUG("TP not ready, read:0x%02x%02x",
-                          chip_id[0], chip_id[1]);
-        }
-
-        cnt++;
-        msleep(INTERVAL_READ_REG);
-    } while ((cnt * INTERVAL_READ_REG) < TIMEOUT_READ_REG);
-
-    if ((cnt * INTERVAL_READ_REG) >= TIMEOUT_READ_REG) {
-        FTS_INFO("fw is invalid, need read boot id");
-        if (ts_data->ic_info.hid_supported) {
-            fts_hid2std();
-        }
+    for (cnt = 0; cnt < 3; cnt++) {
+        fts_reset_proc(0);
+        mdelay(FTS_CMD_START_DELAY + (cnt * 8));
 
         ret = fts_read_bootid(ts_data, &chip_id[0]);
-        if (ret <  0) {
-            FTS_ERROR("read boot id fail");
-            return ret;
+        if (ret < 0) {
+            FTS_DEBUG("read boot id fail,retry:%d", cnt);
+            continue;
         }
 
         ret = fts_get_chip_types(ts_data, chip_id[0], chip_id[1], INVALID);
         if (ret < 0) {
-            FTS_ERROR("can't get ic informaton");
-            return ret;
+            FTS_DEBUG("can't get ic informaton,retry:%d", cnt);
+            continue;
         }
+
+        break;
+    }
+
+    if (cnt >= 3) {
+        FTS_ERROR("get ic informaton fail");
+        return -EIO;
     }
 
     FTS_INFO("get ic information, chip id = 0x%02x%02x(cid type=0x%x)",
@@ -685,52 +671,24 @@ static int fts_input_pen_report(struct fts_ts_data *ts_data, u8 *pen_buf)
 #endif
 
 
+extern int fts_fw_recovery(void);
+
 static int fts_read_touchdata(struct fts_ts_data *ts_data, u8 *buf)
 {
-    int ret = 0;
-    u32 touch_max_size = 0;
-    u32 max_touch_num = ts_data->pdata->max_touch_number;
-    u8 event = 0xFF;
+    int ret;
 
     ts_data->touch_addr = 0x01;
     ret = fts_read(&ts_data->touch_addr, 1, buf, ts_data->touch_size);
+    if ((buf[1] == 0xEF && buf[2] == 0xEF && buf[3] == 0xEF) ||
+        (ret < 0 && buf[0] == 0xEF)) {
+        fts_release_all_finger();
+        fts_fw_recovery();
+        ts_data->fw_is_running = true;
+        return 1;
+    }
     if (ret < 0) {
-        FTS_ERROR("read touchdata fails,ret:%d", ret);
+        FTS_ERROR("touch data(%x) abnormal,ret:%d", buf[1], ret);
         return ret;
-    }
-
-    event = (buf[FTS_TOUCH_E_NUM] >> 4) & 0x0F;
-    if (event == TOUCH_DEFAULT) {
-        if (buf[ts_data->touch_size - 1] != 0xFF)
-            touch_max_size = max_touch_num * FTS_ONE_TCH_LEN + 2;
-    } else if (event == TOUCH_EVENT_NUM) {
-        touch_max_size = (buf[FTS_TOUCH_E_NUM] & 0x0F) * FTS_ONE_TCH_LEN + 2;
-    }
-#if FTS_PEN_EN
-    else if (event == TOUCH_PEN) {
-        touch_max_size = FTS_SIZE_PEN;
-        if (touch_max_size > ts_data->touch_size) {
-            FTS_INFO("read next touch message of pen,size:%d-%d",
-                     touch_max_size, ts_data->touch_size);
-        }
-    }
-#endif
-    else if (event == TOUCH_EXTRA_MSG) {
-        touch_max_size = (buf[FTS_TOUCH_E_NUM] & 0x0F) * FTS_ONE_TCH_LEN + \
-                         4 + ((buf[2] << 8) + buf[3]);
-        if (touch_max_size > FTS_MAX_TOUCH_BUF)
-            touch_max_size = FTS_MAX_TOUCH_BUF;
-    }
-
-    if (touch_max_size > ts_data->touch_size) {
-        ts_data->ta_size = touch_max_size;
-        ts_data->touch_addr += ts_data->touch_size;
-        ret = fts_read(&ts_data->touch_addr, 1, buf + ts_data->touch_size, \
-                       touch_max_size - ts_data->touch_size);
-        if (ret < 0) {
-            FTS_ERROR("read touchdata2 fails,ret:%d", ret);
-            return ret;
-        }
     }
 
     return 0;
@@ -1124,7 +1082,7 @@ static int fts_buffer_init(struct fts_ts_data *ts_data)
     }
 
 
-    ts_data->touch_size = FTS_SIZE_DEFAULT;
+    ts_data->touch_size = FTS_TOUCH_DATA_LEN;
 
     ts_data->touch_analysis_support = 0;
     ts_data->ta_flag = 0;
@@ -1595,18 +1553,24 @@ static int fb_notifier_callback(struct notifier_block *self,
     FTS_INFO("FB event:%lu,blank:%d", event, *blank);
     switch (*blank) {
     case FB_BLANK_UNBLANK:
-        if (FB_EARLY_EVENT_BLANK == event) {
+        switch (event) {
+        case FB_EARLY_EVENT_BLANK:
             FTS_INFO("resume: event = %lu, not care\n", event);
-        } else if (FB_EVENT_BLANK == event) {
+            break;
+        case FB_EVENT_BLANK:
             queue_work(fts_data->ts_workqueue, &fts_data->resume_work);
+            break;
         }
         break;
     case FB_BLANK_POWERDOWN:
-        if (FB_EARLY_EVENT_BLANK == event) {
+        switch (event) {
+        case FB_EARLY_EVENT_BLANK:
             cancel_work_sync(&fts_data->resume_work);
             fts_ts_suspend(ts_data->dev);
-        } else if (FB_EVENT_BLANK == event) {
+            break;
+        case FB_EVENT_BLANK:
             FTS_INFO("suspend: event = %lu, not care\n", event);
+            break;
         }
         break;
     default:
@@ -1755,7 +1719,18 @@ static void fts_ts_late_resume(struct early_suspend *handler)
 
     queue_work(fts_data->ts_workqueue, &fts_data->resume_work);
 }
+
 #endif
+
+int get_panel_type()
+{
+    if (strstr(boot_command_line, "mdss_dsi_truly7131_1080p_video"))
+        return 1;
+    if (strstr(boot_command_line, "mdss_dsi_dji330_2_1080p_video"))
+        return 0;
+    return -1;
+}
+EXPORT_SYMBOL(get_panel_type);
 
 static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
 {
@@ -1871,6 +1846,11 @@ static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
     }
 
 
+    ret = fts_test_init(ts_data);
+    if (ret) {
+        FTS_ERROR("init host test fail");
+    }
+
     ret = fts_esdcheck_init(ts_data);
     if (ret) {
         FTS_ERROR("init esd check fail");
@@ -1967,6 +1947,8 @@ static int fts_ts_remove_entry(struct fts_ts_data *ts_data)
     fts_fwupg_exit(ts_data);
 
 
+    fts_test_exit(ts_data);
+
     fts_esdcheck_exit(ts_data);
 
     fts_gesture_exit(ts_data);
@@ -2012,7 +1994,7 @@ static int fts_ts_remove_entry(struct fts_ts_data *ts_data)
     kfree_safe(ts_data->pdata);
     kfree_safe(ts_data);
 
-    FTS_FUNC_EXIT();
+    printk("[FTS_TS]%s: Exit(%d)\n", __func__, 1997); /* Stock log line */
 
     return 0;
 }
@@ -2038,8 +2020,6 @@ static int fts_ts_suspend(struct device *dev)
     if (ts_data->gesture_support) {
         fts_gesture_suspend(ts_data);
     } else {
-        fts_irq_disable();
-
         FTS_INFO("make TP enter into sleep mode");
         ret = fts_write_reg(FTS_REG_POWER_MODE, FTS_REG_POWER_MODE_SLEEP);
         if (ret < 0)
@@ -2057,6 +2037,7 @@ static int fts_ts_suspend(struct device *dev)
 
     fts_release_all_finger();
     ts_data->suspended = true;
+
     FTS_FUNC_EXIT();
     return 0;
 }
@@ -2088,9 +2069,6 @@ static int fts_ts_resume(struct device *dev)
 
     if (ts_data->gesture_support) {
         fts_gesture_resume(ts_data);
-    }
-    else {
-        fts_irq_enable();
     }
 
     FTS_FUNC_EXIT();
@@ -2128,15 +2106,24 @@ static const struct dev_pm_ops fts_dev_pm_ops = {
 * TP Driver
 *****************************************************************************/
 
-static int fts_ts_probe(struct i2c_client *client, const struct i2c_device_id *id)
+static int fts_ts_probe(struct spi_device *spi)
 {
     int ret = 0;
     struct fts_ts_data *ts_data = NULL;
 
-    FTS_INFO("Touch Screen(I2C BUS) driver prboe...");
-    if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C)) {
-        FTS_ERROR("I2C not supported");
-        return -ENODEV;
+    FTS_INFO("Touch Screen(SPI BUS) driver prboe...");
+    if (!strstr(boot_command_line, "mdss_dsi_truly7131_1080p_video") &&
+        !strstr(boot_command_line, "mdss_dsi_dji330_2_1080p_video")) {
+        FTS_INFO("not focaltech return");
+        return 0;
+    }
+
+    spi->mode = SPI_MODE_0;
+    spi->bits_per_word = 8;
+    ret = spi_setup(spi);
+    if (ret) {
+        FTS_ERROR("spi setup fail");
+        return ret;
     }
 
     /* malloc memory for global struct variable */
@@ -2147,30 +2134,30 @@ static int fts_ts_probe(struct i2c_client *client, const struct i2c_device_id *i
     }
 
     fts_data = ts_data;
-    ts_data->client = client;
-    ts_data->dev = &client->dev;
+    ts_data->spi = spi;
+    ts_data->dev = &spi->dev;
     ts_data->log_level = 1;
-    ts_data->fw_is_running = 0;
-    ts_data->bus_type = BUS_TYPE_I2C;
-    i2c_set_clientdata(client, ts_data);
+
+    ts_data->bus_type = BUS_TYPE_SPI_V2;
+    spi_set_drvdata(spi, ts_data);
 
     ret = fts_ts_probe_entry(ts_data);
     if (ret) {
-        FTS_ERROR("Touch Screen(I2C BUS) driver probe fail");
+        FTS_ERROR("Touch Screen(SPI BUS) driver probe fail");
         kfree_safe(ts_data);
         return ret;
     }
 
-    FTS_INFO("Touch Screen(I2C BUS) driver prboe successfully");
+    FTS_INFO("Touch Screen(SPI BUS) driver prboe successfully");
     return 0;
 }
 
-static int fts_ts_remove(struct i2c_client *client)
+static int fts_ts_remove(struct spi_device *spi)
 {
-    return fts_ts_remove_entry(i2c_get_clientdata(client));
+    return fts_ts_remove_entry(spi_get_drvdata(spi));
 }
 
-static const struct i2c_device_id fts_ts_id[] = {
+static const struct spi_device_id fts_ts_id[] = {
     {FTS_DRIVER_NAME, 0},
     {},
 };
@@ -2180,7 +2167,7 @@ static const struct of_device_id fts_dt_match[] = {
 };
 MODULE_DEVICE_TABLE(of, fts_dt_match);
 
-static struct i2c_driver fts_ts_driver = {
+static struct spi_driver fts_ts_driver = {
     .probe = fts_ts_probe,
     .remove = fts_ts_remove,
     .driver = {
@@ -2199,21 +2186,25 @@ static int __init fts_ts_init(void)
     int ret = 0;
 
     FTS_FUNC_ENTER();
-    ret = i2c_add_driver(&fts_ts_driver);
+    ret = spi_register_driver(&fts_ts_driver);
     if ( ret != 0 ) {
         FTS_ERROR("Focaltech touch screen driver init failed!");
     }
-    FTS_FUNC_EXIT();
+    printk("[FTS_TS]%s: Exit(%d)\n", __func__, 2190); /* Stock log line */
     return ret;
 }
 
 static void __exit fts_ts_exit(void)
 {
-    i2c_del_driver(&fts_ts_driver);
+    spi_unregister_driver(&fts_ts_driver);
 }
+
 module_init(fts_ts_init);
 module_exit(fts_ts_exit);
 
+#if KERNEL_VERSION(5, 4, 0) <= LINUX_VERSION_CODE
+MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
+#endif
 MODULE_AUTHOR("FocalTech Driver Team");
 MODULE_DESCRIPTION("FocalTech Touchscreen Driver");
 MODULE_LICENSE("GPL v2");
