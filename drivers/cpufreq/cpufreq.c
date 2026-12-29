@@ -970,6 +970,31 @@ cpufreq_freq_attr_rw(scaling_max_freq);
 cpufreq_freq_attr_rw(scaling_governor);
 cpufreq_freq_attr_rw(scaling_setspeed);
 
+/* User space can opt a policy out of thermal frequency capping. */
+static ssize_t show_disable_cpucooling(struct cpufreq_policy *policy, char *buf)
+{
+	struct cpufreq_governor *governor = policy->governor;
+	bool value = READ_ONCE(policy->disable_cpucooling);
+
+	return governor ? value : -EINVAL;
+}
+
+static ssize_t store_disable_cpucooling(struct cpufreq_policy *policy,
+					const char *buf, size_t count)
+{
+	unsigned int value = 0;
+
+	if (!policy->governor)
+		return -EINVAL;
+
+	if (sscanf(buf, "%u", &value) != 1)
+		return -EINVAL;
+
+	policy->disable_cpucooling = !!value;
+	return count;
+}
+cpufreq_freq_attr_rw(disable_cpucooling);
+
 static struct attribute *default_attrs[] = {
 	&cpuinfo_min_freq.attr,
 	&cpuinfo_max_freq.attr,
@@ -982,6 +1007,7 @@ static struct attribute *default_attrs[] = {
 	&scaling_driver.attr,
 	&scaling_available_governors.attr,
 	&scaling_setspeed.attr,
+	&disable_cpucooling.attr,
 	NULL
 };
 
