@@ -2484,7 +2484,8 @@ static int handle_tx_event(struct xhci_hcd *xhci,
 			 * warnings.
 			 */
 			if (!(trb_comp_code == COMP_STOP ||
-						trb_comp_code == COMP_STOP_INVAL)) {
+						trb_comp_code == COMP_STOP_INVAL ||
+				ep_ring->last_td_was_short)) {
 				xhci_warn(xhci, "WARN Event TRB for slot %d ep %d with no TDs queued?\n",
 						TRB_TO_SLOT_ID(le32_to_cpu(event->flags)),
 						ep_index);
