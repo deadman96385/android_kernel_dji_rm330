@@ -4504,7 +4504,7 @@ static int __init mdss_dsi_driver_init(void)
 
 	return ret;
 }
-module_init(mdss_dsi_driver_init);
+device_initcall_sync(mdss_dsi_driver_init);
 
 
 static int mdss_dsi_ctrl_register_driver(void)
@@ -4524,7 +4524,7 @@ static int __init mdss_dsi_ctrl_driver_init(void)
 
 	return ret;
 }
-module_init(mdss_dsi_ctrl_driver_init);
+device_initcall_sync(mdss_dsi_ctrl_driver_init);
 
 static void __exit mdss_dsi_driver_cleanup(void)
 {
