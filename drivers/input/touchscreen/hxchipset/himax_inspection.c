@@ -1882,12 +1882,12 @@ static int himax_test_item_parse(char *str_data, int str_size)
 	return ret;
 }
 
-static void strcpy_idx(char *str, char start, int end_idx)
+static void strcpy_idx(char *str, char start, char end)
 {
 	int i = 0;
 	int start_idx = 0;
+	int end_idx = 0;
 	char *result;
-	int size = 0;
 
 	if (str == NULL) {
 		E("%s, input string is null!\n", __func__);
@@ -1895,6 +1895,7 @@ static void strcpy_idx(char *str, char start, int end_idx)
 	}
 
 	start_idx = (int)strcspn(str, &start);
+	end_idx = (int)strcspn(str, &end);
 
 	if (private_ts->debug_log_level & BIT(4))
 		I("%s:start_idx = %d, end_idx = %d\n", __func__, start_idx,
@@ -1907,10 +1908,10 @@ static void strcpy_idx(char *str, char start, int end_idx)
 	result = kzalloc(sizeof(char) * (end_idx - start_idx), GFP_KERNEL);
 
 	/* skip index 0, because start(char) doesn't include*/
-	size = end_idx - start_idx - 1;
-	size = size > 0 ? size : 0;
-	for (i = 0; i < size; i++)
+	while (str[i] != end) {
 		result[i] = str[(start_idx + 1) + i];
+		i++;
+	}
 
 	if (private_ts->debug_log_level & BIT(4))
 		I("%s:result=%s\n", __func__, result);
@@ -1925,7 +1926,6 @@ static int himax_parse_criteria_setting(const struct firmware *file_entry)
 	int match_start = -1;
 	int match_end = -1;
 	char *find_start;
-	char *find_end;
 	char *line;
 	int test_int = 0;
 	int comm_1st = -1;
@@ -1946,52 +1946,23 @@ static int himax_parse_criteria_setting(const struct firmware *file_entry)
 			result = -1;
 			i++;
 			continue;
-		} else
-			match_start =
-				(int)(find_start - (char *)file_entry->data);
-		if (match_start >= 0) {
-			memcpy(line, &file_entry->data[match_start],
-			       sizeof(char) * 128);
-		} else {
-			I("%s, start wrong:%s = %d, skip\n", __func__,
-			  g_hx_inspt_setting_name[i], match_start);
-			result = -1;
+		}
+		memcpy(line, find_start, sizeof(char) * 128);
+
+		match_end = strcspn(line, "\n");
+		if (match_end == strlen(line)) {
+			I("%s, Can't find eol, skip\n", __func__);
 			i++;
 			continue;
 		}
 
-		find_end = strnchr(line, 128, '\n');
-		if (find_end == NULL) {
-			I("%s, Can't find eol, skip\n", __func__);
-			result = -1;
-			i++;
-			continue;
-		} else
-			match_end = (int)(find_end - line);
-		if (match_end >= 128 || match_end <= 0) {
-			I("%s, end wrong:%s = %d, skip\n", __func__,
-			  g_hx_inspt_setting_name[i], match_end);
-			result = -1;
-			i++;
-			continue;
-		} else
-			line[match_end] = '\0';
-
-		for (j = 0; j < 128; j++) {
-			if (comm_1st < 0) {
-				if (line[j] == ',') {
-					comm_1st = j;
-					match_start = j;
-				} else
-					continue;
-			} else {
-				if (line[j] >= '0' && line[j] <= '9') {
-					continue;
-				} else {
-					line[j] = '\0';
-					match_end = j;
-					break;
-				}
+		for (j = 0; j < match_end; j++) {
+			if (comm_1st < 0 && line[j] == ',') {
+				comm_1st = j;
+			} else if (line[j] == '\n' || line[j] == ',' ||
+				   line[j] == '\r') {
+				line[j] = '\0';
+				break;
 			}
 		}
 
@@ -2001,7 +1972,7 @@ static int himax_parse_criteria_setting(const struct firmware *file_entry)
 			  match_end);
 
 		/* get the number string, and set the end sign for line end */
-		strcpy_idx(line, ',', match_end);
+		strcpy_idx(line, ',', '\0');
 		if (line == NULL) {
 			E("%s, get value fail for %s!\n", __func__,
 			  g_hx_inspt_setting_name[i]);
@@ -2671,10 +2642,8 @@ SELF_TEST_FAIL:
 		}
 #if defined(HX_ZERO_FLASH)
 		hx_print_fw_info();
-		if (file_w_flag) {
-			vfs_write(raw_file, g_rslt_data, g_rslt_data_len, &pos);
-			pos += g_rslt_data_len;
-		}
+		vfs_write(raw_file, g_rslt_data, g_rslt_data_len, &pos);
+		pos += g_rslt_data_len;
 #endif
 	}
 

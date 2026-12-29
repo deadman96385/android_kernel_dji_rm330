@@ -24,6 +24,7 @@
 #define DATA_LEN_4				4
 #define ADDR_LEN_4				4
 #define FLASH_RW_MAX_LEN		256
+#define HX_REG_READ_MAX_LEN		1020
 #define FLASH_WRITE_BURST_SZ	8
 #define PROGRAM_SZ				48
 #define MAX_I2C_TRANS_SZ		128
@@ -134,6 +135,7 @@ extern unsigned long CFG_VER_MIN_FLASH_ADDR;
 extern unsigned long CID_VER_MAJ_FLASH_ADDR;
 extern unsigned long CID_VER_MIN_FLASH_ADDR;
 extern uint32_t CFG_TABLE_FLASH_ADDR;
+extern uint32_t CFG_TABLE_FLASH_ADDR_T;
 
 extern unsigned char IC_CHECKSUM;
 #if defined(HX_EXCP_RECOVERY)
@@ -419,10 +421,10 @@ struct hx_guest_info {
 	#define driver_data_fw_define_flash_reload_dis          0x0000a55a
 	#define driver_data_fw_define_flash_reload_en           0x00000000
 	#define driver_addr_fw_define_int_is_edge               0x10007088
-	#define driver_addr_fw_define_rxnum_txnum_maxpt         0x100070f4
+	#define driver_addr_fw_define_rxnum_txnum         0x100070f4
 	#define driver_data_fw_define_rxnum_txnum_maxpt_sorting 0x00000008
 	#define driver_data_fw_define_rxnum_txnum_maxpt_normal  0x00000014
-	#define driver_addr_fw_define_xy_res_enable             0x100070f8
+	#define driver_addr_fw_define_maxpt_xyrvs             0x100070f8
 	#define driver_addr_fw_define_x_y_res                   0x100070fc
 	#define driver_data_df_rx                               36
 	#define driver_data_df_tx                               18
@@ -643,8 +645,8 @@ struct driver_operation {
 	uint8_t addr_fw_define_flash_reload[4];
 	uint8_t addr_fw_define_2nd_flash_reload[4];
 	uint8_t addr_fw_define_int_is_edge[4];
-	uint8_t addr_fw_define_rxnum_txnum_maxpt[4];
-	uint8_t addr_fw_define_xy_res_enable[4];
+	uint8_t addr_fw_define_rxnum_txnum[4];
+	uint8_t addr_fw_define_maxpt_xyrvs[4];
 	uint8_t addr_fw_define_x_y_res[4];
 	uint8_t data_df_rx[1];
 	uint8_t data_df_tx[1];
@@ -822,14 +824,12 @@ struct himax_chip_entry {
 struct himax_core_fp {
 /* CORE_IC */
 	void (*fp_burst_enable)(uint8_t auto_add_4_byte);
-	int (*fp_register_read)(uint8_t *read_addr, uint32_t read_length,
-			uint8_t *read_data, uint8_t cfg_flag);
+	int (*fp_register_read)(uint8_t *addr, uint8_t *buf, uint32_t len);
 	/*int (*fp_flash_write_burst)(uint8_t *reg_byte, uint8_t *write_data);*/
 	/*void (*fp_flash_write_burst_lenth)(uint8_t *reg_byte,
 	 *		uint8_t *write_data, uint32_t length);
 	 */
-	int (*fp_register_write)(uint8_t *write_addr, uint32_t write_length,
-			uint8_t *write_data, uint8_t cfg_flag);
+	int (*fp_register_write)(uint8_t *addr, uint8_t *buf, uint32_t len);
 	void (*fp_interface_on)(void);
 	void (*fp_sense_on)(uint8_t FlashMode);
 	void (*fp_tcon_on)(void);
@@ -841,13 +841,6 @@ struct himax_core_fp {
 	void (*fp_resume_ic_action)(void);
 	void (*fp_suspend_ic_action)(void);
 	void (*fp_power_on_init)(void);
-	bool (*fp_dd_clk_set)(bool enable);
-	void (*fp_dd_reg_en)(bool enable);
-	bool (*fp_dd_reg_write)(uint8_t addr, uint8_t pa_num, int len,
-			uint8_t *data, uint8_t bank);
-	bool (*fp_dd_reg_read)(uint8_t addr, uint8_t pa_num, int len,
-			uint8_t *data, uint8_t bank);
-	bool (*fp_ic_id_read)(void);
 	bool (*fp_slave_tcon_reset)(void);
 	bool (*fp_slave_adc_reset_slave)(void);
 	bool (*fp_slave_wdt_off_slave)(void);
@@ -918,6 +911,8 @@ struct himax_core_fp {
 			int len, bool change_iref);
 	int (*fp_fts_ctpm_fw_upgrade_with_sys_fs_128k)(unsigned char *fw,
 			int len, bool change_iref);
+	int (*fp_fts_ctpm_fw_upgrade_with_sys_fs_255k)(unsigned char *fw,
+			int len, bool change_iref);
 	void (*fp_flash_dump_func)(uint8_t local_flash_command,
 			int Flash_Size, uint8_t *flash_buffer);
 	bool (*fp_flash_lastdata_check)(uint32_t size);
@@ -940,10 +935,8 @@ struct himax_core_fp {
 
 /* CORE_DRIVER */
 	void (*fp_chip_init)(void);
-#if defined(HX_BOOT_UPGRADE) || defined(HX_ZERO_FLASH)
-	int (*fp_fw_ver_bin)(void);
-#endif
 	void (*fp_pin_reset)(void);
+	uint8_t (*fp_tp_info_check)(void);
 	void (*fp_touch_information)(void);
 	void (*fp_calc_touch_data_size)(void);
 	void (*fp_reload_config)(void);
@@ -965,6 +958,7 @@ struct himax_core_fp {
 			uint32_t hx_zero_event, uint32_t length);
 	void (*fp_excp_ic_reset)(void);
 	void (*fp_resend_cmd_func)(bool suspended);
+	int (*fp_turn_on_mp_func)(int on);
 #if defined(HX_TP_PROC_GUEST_INFO)
 	int (*guest_info_get_status)(void);
 	int (*read_guest_info)(void);
@@ -973,18 +967,12 @@ struct himax_core_fp {
 /* CORE_DRIVER */
 #if defined(HX_ZERO_FLASH)
 	void (*fp_clean_sram_0f)(uint8_t *addr, int write_len, int type);
-	void (*fp_write_sram_0f)(const struct firmware *fw_entry,
-			uint8_t *addr,
-			int start_index,
-			uint32_t write_len);
-	int (*fp_write_sram_0f_crc)(const struct firmware *fw_entry,
-			uint8_t *addr,
-			int start_index,
-			uint32_t write_len);
-	void (*fp_firmware_update_0f)(const struct firmware *fw_entry);
-	int (*fp_0f_operation_dirly)(void);
+	void (*fp_write_sram_0f)(uint8_t *addr, const uint8_t *data,
+				 uint32_t len);
+	int (*fp_write_sram_0f_crc)(uint8_t *addr, const uint8_t *data,
+				    uint32_t len);
+	int (*fp_firmware_update_0f)(const struct firmware *fw_entry, int type);
 	int (*fp_0f_op_file_dirly)(char *file_name);
-	void (*fp_0f_operation)(struct work_struct *work);
 	int (*fp_0f_excp_check)(void);
 	void (*fp_0f_reload_to_active)(void);
 #if defined(HX_0F_DEBUG)
@@ -994,7 +982,6 @@ struct himax_core_fp {
 			int read_len);
 	void (*fp_read_all_sram)(uint8_t *addr, int read_len);
 	void (*fp_firmware_read_0f)(const struct firmware *fw_entry, int type);
-	void (*fp_0f_operation_check)(int type);
 #endif
 #if defined(HX_CODE_OVERLAY)
 	int (*fp_0f_overlay)(int ovl_type, int mode);
