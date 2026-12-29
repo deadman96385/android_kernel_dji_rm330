@@ -127,6 +127,7 @@ static int fts_test_get_ini_size(char *config_name)
 }
 
 
+#line 119
 static int fts_test_read_ini_data(char *config_name, char *config_buf)
 {
     struct file *pfile = NULL;

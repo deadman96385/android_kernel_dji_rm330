@@ -1193,6 +1193,7 @@ static bool zram_meta_alloc(struct zram *zram, u64 disksize)
  * caller should hold this table index entry's bit_spinlock to
  * indicate this index entry is accessing.
  */
+#line 1197
 static void zram_free_page(struct zram *zram, size_t index)
 {
 	unsigned long handle;

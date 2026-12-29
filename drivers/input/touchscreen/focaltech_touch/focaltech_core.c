@@ -1732,6 +1732,7 @@ int get_panel_type()
 }
 EXPORT_SYMBOL(get_panel_type);
 
+#line 1734
 static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
 {
     int ret = 0;
@@ -1934,6 +1935,7 @@ err_bus_init:
     return ret;
 }
 
+#line 1937
 static int fts_ts_remove_entry(struct fts_ts_data *ts_data)
 {
     FTS_FUNC_ENTER();

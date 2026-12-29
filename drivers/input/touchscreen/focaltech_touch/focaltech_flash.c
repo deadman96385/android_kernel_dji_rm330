@@ -1286,6 +1286,7 @@ int fts_fwupg_init(struct fts_ts_data *ts_data)
     return 0;
 }
 
+#line 1255
 int fts_fwupg_exit(struct fts_ts_data *ts_data)
 {
     FTS_FUNC_ENTER();

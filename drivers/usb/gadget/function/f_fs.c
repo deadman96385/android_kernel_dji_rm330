@@ -875,6 +875,7 @@ static ssize_t __ffs_epfile_read_data(struct ffs_epfile *epfile,
 	return ret;
 }
 
+#line 884
 static ssize_t ffs_epfile_io(struct file *file, struct ffs_io_data *io_data)
 {
 	struct ffs_epfile *epfile = file->private_data;
@@ -1059,6 +1060,7 @@ error:
 	return ret;
 }
 
+#line 1070
 static int
 ffs_epfile_open(struct inode *inode, struct file *file)
 {
@@ -1333,6 +1335,7 @@ error:
 	return ret;
 }
 
+#line 1410
 static long ffs_epfile_ioctl(struct file *file, unsigned code,
 			     unsigned long value)
 {
@@ -1767,6 +1770,7 @@ static void ffs_data_opened(struct ffs_data *ffs)
 	}
 }
 
+#line 1851
 static void ffs_data_put(struct ffs_data *ffs)
 {
 	ENTER();
@@ -1830,6 +1834,7 @@ static struct ffs_data *ffs_data_new(void)
 	return ffs;
 }
 
+#line 1912
 static void ffs_data_clear(struct ffs_data *ffs)
 {
 	ENTER();
@@ -3846,6 +3851,7 @@ static void ffs_release_dev(struct ffs_data *ffs_data)
 	ffs_dev_unlock();
 }
 
+#line 3929
 static int ffs_ready(struct ffs_data *ffs)
 {
 	struct ffs_dev *ffs_obj;

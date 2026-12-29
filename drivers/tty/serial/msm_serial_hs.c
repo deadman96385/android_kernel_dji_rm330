@@ -383,6 +383,7 @@ busreset:
  * through the runtime PM framework. The function directly calls
  * resource apis to disable them.
  */
+#line 388
 static void msm_hs_clk_bus_unvote(struct msm_hs_port *msm_uport)
 {
 	clk_disable_unprepare(msm_uport->clk);
@@ -1839,6 +1840,7 @@ out:
 	msm_hs_resource_unvote(msm_uport);
 }
 
+#line 1845
 static void msm_hs_start_tx_locked(struct uart_port *uport)
 {
 	struct msm_hs_port *msm_uport = UARTDM_TO_MSM(uport);

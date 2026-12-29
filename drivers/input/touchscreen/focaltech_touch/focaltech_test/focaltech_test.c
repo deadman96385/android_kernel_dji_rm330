@@ -2063,6 +2063,7 @@ static int fts_test_init_basicinfo(struct fts_test *tdata)
 }
 
 
+#line 2014
 static int fts_test_main_init(void)
 {
     int ret = 0;

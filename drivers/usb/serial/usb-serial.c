@@ -1361,6 +1361,7 @@ static void usb_serial_operations_init(struct usb_serial_driver *device)
 	set_to_generic_if_null(device, prepare_write_buffer);
 }
 
+#line 1369
 static int usb_serial_register(struct usb_serial_driver *driver)
 {
 	int retval;
