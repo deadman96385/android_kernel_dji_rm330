@@ -1709,8 +1709,14 @@ usbnet_probe (struct usb_interface *udev, const struct usb_device_id *prod)
 		if ((dev->driver_info->flags & FLAG_WLAN) != 0)
 			strcpy(net->name, "wlan%d");
 		/* WWAN devices should always be named "wwan%d" */
-		if ((dev->driver_info->flags & FLAG_WWAN) != 0)
-			strcpy(net->name, "wwan%d");
+		if ((dev->driver_info->flags & FLAG_WWAN) != 0) {
+			if (prod->idVendor == 0x2ca3 && prod->idProduct == 0x4006)
+				strcpy(net->name, "dji_net");
+			else
+				strcpy(net->name, "wwan%d");
+		}
+		printk("%s vendor ID 0x%04x, device ID 0x%04x, line: %d \n",
+		       __func__, prod->idVendor, prod->idProduct, __LINE__);
 
 		/* devices that cannot do ARP */
 		if ((dev->driver_info->flags & FLAG_NOARP) != 0)
