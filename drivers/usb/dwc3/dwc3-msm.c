@@ -1893,6 +1893,14 @@ bool msm_dwc3_reset_ep_after_lpm(struct usb_gadget *gadget)
 }
 EXPORT_SYMBOL(msm_dwc3_reset_ep_after_lpm);
 
+bool switch_crtl;
+
+int get_usb_switch_state(void)
+{
+    return switch_crtl;
+}
+EXPORT_SYMBOL(get_usb_switch_state);
+
 /*
  * Config Global Distributed Switch Controller (GDSC)
  * to support controller power collapse
@@ -3117,7 +3125,7 @@ static int dwc3_cpu_notifier_cb(struct notifier_block *nfb,
 			container_of(nfb, struct dwc3_msm, dwc3_cpu_notifier);
 
 	if (cpu == cpu_to_affin && action == CPU_ONLINE) {
-		pr_debug("%s: cpu online:%u irq:%d\n", __func__,
+		pr_info("%s: cpu online:%u irq:%d\n", __func__,
 				cpu_to_affin, mdwc->irq_to_affin);
 		irq_set_affinity(mdwc->irq_to_affin, get_cpu_mask(cpu));
 	}
@@ -3244,7 +3252,7 @@ static int dwc3_msm_id_notifier(struct notifier_block *nb,
 
 	id = event ? DWC3_ID_GROUND : DWC3_ID_FLOAT;
 
-	dev_dbg(mdwc->dev, "host:%ld (id:%d) event received\n", event, id);
+	dev_err(mdwc->dev, "host:%ld (id:%d) event received\n", event, id);
 
 	if (mdwc->id_state != id) {
 		mdwc->id_state = id;
@@ -3289,7 +3297,7 @@ static int dwc3_msm_vbus_notifier(struct notifier_block *nb,
 	struct dwc3_msm *mdwc = container_of(nb, struct dwc3_msm, vbus_nb);
 	struct dwc3 *dwc = platform_get_drvdata(mdwc->dwc3);
 
-	dev_dbg(mdwc->dev, "vbus:%ld event received\n", event);
+	dev_err(mdwc->dev, "vbus:%ld event received %d\n", event, switch_crtl);
 
 	if (mdwc->vbus_active == event)
 		return NOTIFY_DONE;
@@ -3632,6 +3640,24 @@ static ssize_t xhci_link_compliance_store(struct device *dev,
 }
 
 static DEVICE_ATTR_RW(xhci_link_compliance);
+
+static ssize_t switch_ctrl_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    return snprintf(buf, PAGE_SIZE, "%d\n", switch_crtl);
+}
+
+static ssize_t switch_ctrl_store(struct device *dev, struct device_attribute *attr,
+                          const char *buf, size_t count)
+{
+    int ret = kstrtobool(buf, &switch_crtl);
+
+    pr_err("%s: switch_ctrl_store %d\n", __func__, switch_crtl);
+    if (ret)
+        return ret;
+    return count;
+}
+
+static DEVICE_ATTR(switch_ctrl, 0644, switch_ctrl_show, switch_ctrl_store);
 
 static int dwc3_msm_probe(struct platform_device *pdev)
 {
@@ -3994,6 +4020,7 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 	device_create_file(&pdev->dev, &dev_attr_speed);
 	device_create_file(&pdev->dev, &dev_attr_usb_compliance_mode);
 	device_create_file(&pdev->dev, &dev_attr_xhci_link_compliance);
+	device_create_file(&pdev->dev, &dev_attr_switch_ctrl);
 
 	host_mode = usb_get_dr_mode(&mdwc->dwc3->dev) == USB_DR_MODE_HOST;
 	if (!dwc->is_drd && host_mode) {
@@ -4197,7 +4224,7 @@ static void msm_dwc3_perf_vote_update(struct dwc3_msm *mdwc, bool perf_mode)
 						PM_QOS_DEFAULT_VALUE);
 
 	curr_perf_mode = perf_mode;
-	pr_debug("%s: latency updated to: %d\n", __func__,
+	pr_info("%s: latency updated to: %d\n", __func__,
 			perf_mode ? latency : PM_QOS_DEFAULT_VALUE);
 }
 
