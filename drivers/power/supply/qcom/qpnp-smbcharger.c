@@ -426,7 +426,7 @@ static const unsigned int smbchg_extcon_cable[] = {
 	EXTCON_NONE,
 };
 
-static int smbchg_debug_mask;
+static int smbchg_debug_mask = 0xff;
 module_param_named(
 	debug_mask, smbchg_debug_mask, int, 00600
 );
@@ -484,6 +484,11 @@ module_param_named(
 	wipower_dcin_hyst_uv, wipower_dcin_hyst_uv,
 	int, 00600
 );
+
+#undef pr_debug
+#define pr_debug pr_info
+#undef dev_dbg
+#define dev_dbg dev_info
 
 #define pr_smb(reason, fmt, ...)				\
 	do {							\
