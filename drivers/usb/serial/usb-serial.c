@@ -694,8 +694,33 @@ static ssize_t port_number_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(port_number);
 
+static ssize_t modalias_show(struct device *dev,
+			     struct device_attribute *attr, char *buf)
+{
+	struct usb_serial_port *port = to_usb_serial_port(dev);
+	struct usb_interface *intf = port->serial->interface;
+	struct usb_device *udev = interface_to_usbdev(intf);
+	struct usb_host_interface *alt = intf->cur_altsetting;
+
+	return sprintf(buf, "usb:v%04Xp%04Xd%04Xdc%02Xdsc%02Xdp%02X"
+			"ic%02Xisc%02Xip%02Xin%02Xbn%02dpn%s\n",
+			le16_to_cpu(udev->descriptor.idVendor),
+			le16_to_cpu(udev->descriptor.idProduct),
+			le16_to_cpu(udev->descriptor.bcdDevice),
+			udev->descriptor.bDeviceClass,
+			udev->descriptor.bDeviceSubClass,
+			udev->descriptor.bDeviceProtocol,
+			alt->desc.bInterfaceClass,
+			alt->desc.bInterfaceSubClass,
+			alt->desc.bInterfaceProtocol,
+			alt->desc.bInterfaceNumber,
+			udev->bus->busnum, udev->devpath);
+}
+static DEVICE_ATTR_RO(modalias);
+
 static struct attribute *usb_serial_port_attrs[] = {
 	&dev_attr_port_number.attr,
+	&dev_attr_modalias.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(usb_serial_port);

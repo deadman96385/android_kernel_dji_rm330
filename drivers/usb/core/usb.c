@@ -302,6 +302,16 @@ static int usb_dev_uevent(struct device *dev, struct kobj_uevent_env *env)
 	if (add_uevent_var(env, "DEVNUM=%03d", usb_dev->devnum))
 		return -ENOMEM;
 
+	if (add_uevent_var(env, "DEVSTATE=%03d", usb_dev->state))
+		return -ENOMEM;
+
+	if (add_uevent_var(env, "MODALIAS=usb:v%04Xp%04Xd%04Xbn%02dpn%s",
+			   usb_dev->descriptor.idVendor,
+			   usb_dev->descriptor.idProduct,
+			   usb_dev->descriptor.bcdDevice,
+			   usb_dev->bus->busnum, usb_dev->devpath))
+		return -ENOMEM;
+
 	return 0;
 }
 

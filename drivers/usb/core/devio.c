@@ -2677,6 +2677,7 @@ static int usbdev_notify(struct notifier_block *self,
 {
 	switch (action) {
 	case USB_DEVICE_ADD:
+		kobject_uevent(&((struct usb_device *)dev)->dev.kobj, KOBJ_ADD);
 		break;
 	case USB_DEVICE_REMOVE:
 		usbdev_remove(dev);
