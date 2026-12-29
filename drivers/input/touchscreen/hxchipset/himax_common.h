@@ -45,7 +45,7 @@
 	#include <linux/of_gpio.h>
 #endif
 
-#define HIMAX_DRIVER_VER "2.0.0.70_ALG_01"
+#define HIMAX_DRIVER_VER "2.0.0.81_RM330_01"
 
 #define FLASH_DUMP_FILE "/sdcard/HX_Flash_Dump.bin"
 
@@ -59,7 +59,9 @@
 #define HX_EXCP_RECOVERY
 
 /*#define HX_NEW_EVENT_STACK_FORMAT*/
+#if !defined(HX_ZERO_FLASH)
 #define HX_BOOT_UPGRADE
+#endif
 /*#define HX_SMART_WAKEUP*/
 /*#define HX_GESTURE_TRACK*/
 #define HX_RESUME_SEND_CMD	/*Need to enable on TDDI chipset*/
@@ -122,6 +124,9 @@
 /* FW Auto upgrade case, you need to setup the fix_touch_info of module
  */
 #define HX_FIX_TOUCH_INFO
+extern bool ic_boot_done;
+extern char *g_fw_boot_upgrade_name;
+extern char *g_fw_mp_upgrade_name;
 #define BOOT_UPGRADE_FWNAME "Himax_firmware.bin"
 #if defined(HX_ZERO_FLASH)
 #define MPAP_FWNAME "Himax_mpfw.bin"
@@ -165,7 +170,7 @@ int drm_notifier_callback(struct notifier_block *self,
 			unsigned long event, void *data);
 #endif
 
-#define HX_MAX_WRITE_SZ    (64 * 1024 + 4)
+#define HX_MAX_WRITE_SZ    (128 * 1024 + 4)
 
 #define HX_KEY_MAX_COUNT             4
 #define DEFAULT_RETRY_CNT            3
@@ -209,6 +214,11 @@ int drm_notifier_callback(struct notifier_block *self,
 #define FW_SIZE_64k		65536
 #define FW_SIZE_124k	126976
 #define FW_SIZE_128k	131072
+#define FW_SIZE_255k	261120
+#define HX_FLASH_SPEED_12p5M 0x01
+#define flash_clk_setup_addr 0x80000040
+#define fw_addr_ctrl_mpap_ovl 0x100073EC
+#define fw_data_ctrl_mpap_ovl_on 0x107380
 
 #define NO_ERR 0
 #define READY_TO_SERVE 1
@@ -308,7 +318,7 @@ enum fix_touch_info {
 	FIX_HX_MAX_PT = 10,
 	FIX_HX_XY_REVERSE = false,
 	FIX_HX_INT_IS_EDGE = true,
-	FIX_HX_PEN_FUNC = false,
+	FIX_HX_STYLUS_FUNC = false,
 #if defined(HX_TP_PROC_2T2R)
 	FIX_HX_RX_NUM_2 = 36,
 	FIX_HX_TX_NUM_2 = 16,
@@ -332,16 +342,15 @@ struct himax_ic_data {
 	int ic_adc_num;
 	uint8_t vendor_cus_info[12];
 	uint8_t vendor_proj_info[12];
-	uint8_t vendor_ic_id[13];
-	int HX_RX_NUM;
-	int HX_TX_NUM;
-	int HX_BT_NUM;
-	int HX_X_RES;
-	int HX_Y_RES;
-	int HX_MAX_PT;
-	bool HX_XY_REVERSE;
-	bool HX_INT_IS_EDGE;
-	bool HX_PEN_FUNC;
+	uint32_t flash_size;
+	uint32_t HX_RX_NUM;
+	uint32_t HX_TX_NUM;
+	uint32_t HX_BT_NUM;
+	uint32_t HX_X_RES;
+	uint32_t HX_Y_RES;
+	uint32_t HX_MAX_PT;
+	uint8_t HX_INT_IS_EDGE;
+	uint8_t HX_STYLUS_FUNC;
 #if defined(HX_TP_PROC_2T2R)
 	int HX_RX_NUM_2;
 	int HX_TX_NUM_2;
@@ -357,32 +366,41 @@ struct himax_virtual_key {
 	int y_range_max;
 };
 
+struct himax_target_point_data {
+	int x;
+	int y;
+	int w;
+	int id;
+};
+
+struct himax_target_stylus_data {
+	int32_t x;
+	int32_t y;
+	int32_t w;
+	int32_t id;
+	uint32_t hover;
+	int32_t tilt_x;
+	uint32_t btn;
+	uint32_t btn2;
+	int32_t tilt_y;
+	uint32_t on;
+	int pre_btn;
+	int pre_btn2;
+};
+
 struct himax_target_report_data {
-	int *x;
-	int *y;
-	int *w;
-	int *finger_id;
+	struct himax_target_point_data *p;
+
 	int finger_on;
 	int finger_num;
+
 #if defined(HX_SMART_WAKEUP)
 	int SMWP_event_chk;
 #endif
 
-	int32_t *p_x;
-	int32_t *p_y;
-	int32_t *p_w;
-	int32_t *pen_id;
-	uint32_t *p_hover;
-	int32_t *p_tilt_x;
-	uint32_t *p_btn;
-	uint32_t *p_btn2;
-	int32_t *p_tilt_y;
-	uint32_t *p_on;
-	int pre_p_btn;
-	int pre_p_btn2;
+	struct himax_target_stylus_data *s;
 
 	int ig_count;
-
 };
 
 struct himax_report_data {
@@ -434,6 +452,7 @@ struct himax_ts_data {
 	uint16_t pre_finger_mask;
 	uint16_t old_finger;
 	int hx_point_num;
+	uint8_t hx_stylus_num;
 
 
 	uint32_t debug_log_level;
@@ -458,11 +477,11 @@ struct himax_ts_data {
 	struct work_struct work;
 	struct input_dev *input_dev;
 
-	struct input_dev *hx_pen_dev;
+	struct input_dev *stylus_dev;
 
 	struct hrtimer timer;
 	struct i2c_client *client;
-	struct himax_i2c_platform_data *pdata;
+	struct himax_platform_data *pdata;
 	struct himax_virtual_key *button;
 	struct mutex rw_lock;
 	atomic_t irq_state;
@@ -484,8 +503,8 @@ struct himax_ts_data {
 	struct delayed_work work_att;
 #endif
 
-	struct workqueue_struct *flash_wq;
-	struct work_struct flash_work;
+	struct workqueue_struct *dump_wq;
+	struct work_struct dump_work;
 
 #if defined(HX_BOOT_UPGRADE) || defined(HX_ZERO_FLASH)
 	struct workqueue_struct *himax_boot_upgrade_wq;
@@ -498,7 +517,7 @@ struct himax_ts_data {
 #endif
 
 	struct workqueue_struct *himax_diag_wq;
-	struct delayed_work himax_diag_delay_wrok;
+	struct delayed_work himax_diag_delay_work;
 
 #if defined(HX_SMART_WAKEUP)
 	uint8_t SMWP_enable;
@@ -523,17 +542,13 @@ struct himax_ts_data {
 	struct work_struct guest_info_work;
 #endif
 
-	/* pinctrl data */
-	struct pinctrl *ts_pinctrl;
-	struct pinctrl_state *pinctrl_state_active;
-	struct pinctrl_state *pinctrl_state_suspend;
-	struct pinctrl_state *pinctrl_state_release;
 
 };
 
 struct himax_debug {
 	bool flash_dump_going;
 	bool is_checking_irq;
+	bool is_call_help;
 	void (*fp_ts_dbg_func)(struct himax_ts_data *ts, int start);
 	int (*fp_set_diag_cmd)(struct himax_ic_data *ic_data,
 				struct himax_report_data *hx_touch_data);
@@ -593,7 +608,7 @@ extern struct drm_panel *active_panel;
 extern int HX_TOUCH_INFO_POINT_CNT;
 
 int himax_parse_dt(struct himax_ts_data *ts,
-			struct himax_i2c_platform_data *pdata);
+			struct himax_platform_data *pdata);
 int himax_report_data(struct himax_ts_data *ts, int ts_path, int ts_status);
 
 int himax_report_data_init(void);

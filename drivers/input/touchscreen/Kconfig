@@ -1424,7 +1424,8 @@ source "drivers/input/touchscreen/gt9xx_v2.8/Kconfig"
 
 config TOUCHSCREEN_HIMAX_CHIPSET
 	bool "Himax touchpanel CHIPSET"
-	depends on I2C
+	depends on SPI && FB && GPIOLIB && KALLSYMS_ALL && PROC_FS
+	select FW_LOADER
 	help
 	  Say Y here if you have a Himax CHIPSET touchscreen.
 	  HIMAX controllers are multi touch controllers which can

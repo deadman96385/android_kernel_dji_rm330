@@ -21,10 +21,12 @@
 #endif
 
 int i2c_error_count;
-bool ic_boot_done;
+bool ic_boot_done = false;
 struct spi_device *spi;
 
-static uint8_t *g_xfer_data;
+static uint8_t *g_r_xfer_data;
+static uint8_t *g_w_xfer_data;
+#define BUS_RX_CAPACITY 1024
 
 int himax_dev_set(struct himax_ts_data *ts)
 {
@@ -62,157 +64,127 @@ int himax_input_register_device(struct input_dev *input_dev)
 	return input_register_device(input_dev);
 }
 
-void himax_vk_parser(struct device_node *dt, struct himax_platform_data *pdata)
+void himax_vk_parser(struct device_node *dt,
+		struct himax_platform_data *pdata)
 {
 	u32 data = 0;
 	uint8_t cnt = 0, i = 0;
-	uint32_t coords[4] = { 0 };
+	uint32_t coords[4] = {0};
 	struct device_node *node, *pp = NULL;
 	struct himax_virtual_key *vk;
+
 
 	node = of_parse_phandle(dt, "virtualkey", 0);
 
 	if (node == NULL) {
 		I(" DT-No vk info in DT\n");
-		return;
-	}
-	while ((pp = of_get_next_child(node, pp)))
-		cnt++;
+	} else {
+		while ((pp = of_get_next_child(node, pp)))
+			cnt++;
 
-	if (!cnt)
-		return;
+		if (!cnt)
+			return;
 
-	vk = kcalloc(cnt, sizeof(struct himax_virtual_key), GFP_KERNEL);
-	if (vk == NULL) {
-		E("%s, vk init fail!\n", __func__);
-		return;
-	}
-	pp = NULL;
+		vk = kcalloc(cnt, sizeof(struct himax_virtual_key), GFP_KERNEL);
+		if (vk == NULL) {
+			E("%s, Failed to allocate memory\n", __func__);
+			return;
+		}
+		pp = NULL;
 
-	while ((pp = of_get_next_child(node, pp))) {
-		if (of_property_read_u32(pp, "idx", &data) == 0)
-			vk[i].index = data;
+		while ((pp = of_get_next_child(node, pp))) {
+			if (of_property_read_u32(pp, "idx", &data) == 0)
+				vk[i].index = data;
 
-		if (of_property_read_u32_array(pp, "range", coords, 4) == 0) {
-			vk[i].x_range_min = coords[0];
-			vk[i].x_range_max = coords[1];
-			vk[i].y_range_min = coords[2];
-			vk[i].y_range_max = coords[3];
-		} else {
-			I(" range faile\n");
+			if (of_property_read_u32_array(pp, "range", coords, 4)
+			== 0) {
+				vk[i].x_range_min = coords[0];
+				vk[i].x_range_max = coords[1];
+				vk[i].y_range_min = coords[2];
+				vk[i].y_range_max = coords[3];
+			} else {
+				I(" range faile\n");
+			}
+
+			i++;
 		}
 
-		i++;
+		pdata->virtual_key = vk;
+
+		for (i = 0; i < cnt; i++)
+			I(" vk[%d] idx:%d x_min:%d, y_max:%d\n", i,
+					pdata->virtual_key[i].index,
+					pdata->virtual_key[i].x_range_min,
+					pdata->virtual_key[i].y_range_max);
 	}
-
-	pdata->virtual_key = vk;
-
-	for (i = 0; i < cnt; i++)
-		I(" vk[%d] idx:%d x_min:%d, y_max:%d\n", i,
-		  pdata->virtual_key[i].index,
-		  pdata->virtual_key[i].x_range_min,
-		  pdata->virtual_key[i].y_range_max);
 }
 
-#if defined(HX_CONFIG_DRM_PANEL)
-struct drm_panel *active_panel;
-
-int himax_ts_check_dt(struct device_node *np)
-{
-	int i = 0;
-	int count = 0;
-	struct device_node *node = NULL;
-	struct drm_panel *panel = NULL;
-
-	I("%s start\n", __func__);
-	count = of_count_phandle_with_args(np, "panel", NULL);
-	if (count <= 0) {
-		I("%s count= %d\n", __func__, count);
-		return 0;
-	}
-
-	for (i = 0; i < count; i++) {
-		node = of_parse_phandle(np, "panel", i);
-		panel = of_drm_find_panel(node);
-		of_node_put(node);
-		if (!IS_ERR(panel)) {
-			I("%s find drm_panel successfully\n", __func__);
-			active_panel = panel;
-			I("active_panel=%s\n", active_panel);
-			return 0;
-		}
-	}
-	E("%s find drm_panel failed\n", __func__);
-	return PTR_ERR(panel);
-}
-#endif
-
-int himax_parse_dt(struct himax_ts_data *ts, struct himax_platform_data *pdata)
+int himax_parse_dt(struct himax_ts_data *ts,
+		struct himax_platform_data *pdata)
 {
 	int rc, coords_size = 0;
-	uint32_t coords[4] = { 0 };
+	uint32_t coords[4] = {0};
 	struct property *prop;
 	struct device_node *dt = ts->dev->of_node;
 	u32 data = 0;
 	int ret = 0;
-#if defined(HX_CONFIG_DRM)
-#if defined(HX_CONFIG_DRM_PANEL)
-	ret = himax_ts_check_dt(dt);
-	if (ret == -EPROBE_DEFER)
-		E("himax_ts_check_dt failed\n");
-#endif
-#endif
 
 	prop = of_find_property(dt, "himax,panel-coords", NULL);
+
 	if (prop) {
 		coords_size = prop->length / sizeof(u32);
+
 		if (coords_size != 4)
-			D(" %s:Invalid panel coords size %d\n", __func__,
-			  coords_size);
+			D(" %s:Invalid panel coords size %d\n",
+				__func__, coords_size);
 	}
 
-	ret = of_property_read_u32_array(dt, "himax,panel-coords", coords,
-					 coords_size);
+	ret = of_property_read_u32_array(dt, "himax,panel-coords",
+			coords, coords_size);
 	if (ret == 0) {
 		pdata->abs_x_min = coords[0];
 		pdata->abs_x_max = (coords[1] - 1);
 		pdata->abs_y_min = coords[2];
 		pdata->abs_y_max = (coords[3] - 1);
+		I(" DT-%s:panel-coords = %d, %d, %d, %d\n", __func__,
+				pdata->abs_x_min,
+				pdata->abs_x_max,
+				pdata->abs_y_min,
+				pdata->abs_y_max);
 	}
 
 	prop = of_find_property(dt, "himax,display-coords", NULL);
+
 	if (prop) {
 		coords_size = prop->length / sizeof(u32);
+
 		if (coords_size != 4)
-			D(" %s:Invalid display coords size %d\n", __func__,
-			  coords_size);
+			D(" %s:Invalid display coords size %d\n",
+				__func__, coords_size);
 	}
 
-	rc = of_property_read_u32_array(dt, "himax,display-coords", coords,
-					coords_size);
+	rc = of_property_read_u32_array(dt, "himax,display-coords",
+			coords, coords_size);
+
 	if (rc && (rc != -EINVAL)) {
 		D(" %s:Fail to read display-coords %d\n", __func__, rc);
 		return rc;
 	}
-	pdata->screenWidth = coords[1];
-	pdata->screenHeight = coords[3];
-	I(" DT-%s:display-coords = (%d, %d)\n", __func__, pdata->screenWidth,
-	  pdata->screenHeight);
 
+	pdata->screenWidth  = coords[1];
+	pdata->screenHeight = coords[3];
+	I(" DT-%s:display-coords = (%d, %d)\n", __func__,
+			pdata->screenWidth,
+			pdata->screenHeight);
 	pdata->gpio_irq = of_get_named_gpio(dt, "himax,irq-gpio", 0);
+
 	if (!gpio_is_valid(pdata->gpio_irq))
 		I(" DT:gpio_irq value is not valid\n");
 
 	pdata->gpio_reset = of_get_named_gpio(dt, "himax,rst-gpio", 0);
+
 	if (!gpio_is_valid(pdata->gpio_reset))
 		I(" DT:gpio_rst value is not valid\n");
-
-	pdata->gpio_3v3_en = of_get_named_gpio(dt, "himax,3v3-gpio", 0);
-	if (!gpio_is_valid(pdata->gpio_3v3_en))
-		I(" DT:gpio_3v3_en value is not valid\n");
-
-	I(" DT:gpio_irq=%d, gpio_rst=%d, gpio_3v3_en=%d\n", pdata->gpio_irq,
-	  pdata->gpio_reset, pdata->gpio_3v3_en);
 
 #if defined(HX_PON_PIN_SUPPORT)
 	pdata->gpio_pon = of_get_named_gpio(dt, "himax,pon-gpio", 0);
@@ -225,167 +197,29 @@ int himax_parse_dt(struct himax_ts_data *ts, struct himax_platform_data *pdata)
 	if (!gpio_is_valid(pdata->lcm_rst))
 		I(" DT:tp-rst value is not valid\n");
 
-	I(" DT:pdata->gpio_pon=%d, pdata->lcm_rst=%d\n", pdata->gpio_pon,
-	  pdata->lcm_rst);
+	I(" DT:pdata->gpio_pon=%d, pdata->lcm_rst=%d\n",
+		pdata->gpio_pon, pdata->lcm_rst);
 #endif
 
-#ifdef CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE
-	ret = of_property_read_u32_array(dt, "himax,touch-game-param-config1",
-					 private_ts->gamemode_config[0], 5);
-	if (ret) {
-		E("Failed to get touch-game-param-config1\n");
-		ret = 0;
-	} else {
-		I("read touch gamemode parameter config1:[%d, %d, %d, %d, %d]",
-		  private_ts->gamemode_config[0][0],
-		  private_ts->gamemode_config[0][1],
-		  private_ts->gamemode_config[0][2],
-		  private_ts->gamemode_config[0][3],
-		  private_ts->gamemode_config[0][4]);
-	}
+	pdata->gpio_3v3_en = of_get_named_gpio(dt, "himax,3v3-gpio", 0);
 
-	ret = of_property_read_u32_array(dt, "himax,touch-game-param-config2",
-					 private_ts->gamemode_config[1], 5);
-	if (ret) {
-		E("Failed to get touch-game-param-config2\n");
-		ret = 0;
-	} else {
-		("read touch gamemode parameter config2:[%d, %d, %d, %d, %d]",
-		 private_ts->gamemode_config[1][0],
-		 private_ts->gamemode_config[1][1],
-		 private_ts->gamemode_config[1][2],
-		 private_ts->gamemode_config[1][3],
-		 private_ts->gamemode_config[1][4]);
-	}
+	if (!gpio_is_valid(pdata->gpio_3v3_en))
+		I(" DT:gpio_3v3_en value is not valid\n");
 
-	ret = of_property_read_u32_array(dt, "himax,touch-game-param-config3",
-					 private_ts->gamemode_config[2], 5);
-	if (ret) {
-		E("Failed to get touch-game-param-config3\n");
-		ret = 0;
-	} else {
-		I("read touch gamemode parameter config3:[%d, %d, %d, %d, %d]",
-		  private_ts->gamemode_config[2][0],
-		  private_ts->gamemode_config[2][1],
-		  private_ts->gamemode_config[2][2],
-		  private_ts->gamemode_config[2][3],
-		  private_ts->gamemode_config[2][4]);
-	}
-#endif
+	I(" DT:gpio_irq=%d, gpio_rst=%d, gpio_3v3_en=%d\n",
+			pdata->gpio_irq,
+			pdata->gpio_reset,
+			pdata->gpio_3v3_en);
+
 	if (of_property_read_u32(dt, "report_type", &data) == 0) {
 		pdata->protocol_type = data;
 		I(" DT:protocol_type=%d\n", pdata->protocol_type);
 	}
-	himax_vk_parser(dt, pdata);
 
+	himax_vk_parser(dt, pdata);
 	return 0;
 }
 EXPORT_SYMBOL(himax_parse_dt);
-
-#if defined(HX_PARSE_FROM_DT)
-static void hx_generate_ic_info_from_dt(uint32_t proj_id, char *buff,
-					char *main_str, char *item_str)
-{
-	if (proj_id == 0xffff)
-		snprintf(buff, 128, "%s,%s", main_str, item_str);
-	else
-		snprintf(buff, 128, "%s_%04X,%s", main_str, proj_id, item_str);
-}
-static void hx_generate_fw_name_from_dt(uint32_t proj_id, char *buff,
-					char *main_str, char *item_str)
-{
-	if (proj_id == 0xffff)
-		snprintf(buff, 128, "%s_%s", main_str, item_str);
-	else
-		snprintf(buff, 128, "%s_%04X_%s", main_str, proj_id, item_str);
-}
-
-void himax_parse_dt_ic_info(struct himax_ts_data *ts,
-			    struct himax_platform_data *pdata)
-{
-	struct device_node *dt = ts->dev->of_node;
-	u32 data = 0;
-	char *str_rx_num = "rx-num";
-	char *str_tx_num = "tx-num";
-	char *str_bt_num = "bt-num";
-	char *str_max_pt = "max-pt";
-	char *str_int_edge = "int-edge";
-	char *str_stylus_func = "stylus-func";
-	char *str_firmware_name_tail = "firmware.bin";
-	char *str_mp_firmware_name_tail = "mpfw.bin";
-	char buff[128] = { 0 };
-
-	hx_generate_ic_info_from_dt(g_proj_id, buff, ts->chip_name, str_rx_num);
-	if (of_property_read_u32(dt, buff, &data) == 0) {
-		ic_data->HX_RX_NUM = data;
-		I("%s,Now parse:%s=%d\n", __func__, buff, ic_data->HX_RX_NUM);
-	} else
-		I("%s, No definition: %s!\n", __func__, buff);
-
-	hx_generate_ic_info_from_dt(g_proj_id, buff, ts->chip_name, str_tx_num);
-	if (of_property_read_u32(dt, buff, &data) == 0) {
-		ic_data->HX_TX_NUM = data;
-		I("%s,Now parse:%s=%d\n", __func__, buff, ic_data->HX_TX_NUM);
-	} else
-		I("%s, No definition: %s!\n", __func__, buff);
-
-	hx_generate_ic_info_from_dt(g_proj_id, buff, ts->chip_name, str_bt_num);
-	if (of_property_read_u32(dt, buff, &data) == 0) {
-		ic_data->HX_BT_NUM = data;
-		I("%s,Now parse:%s=%d\n", __func__, buff, ic_data->HX_BT_NUM);
-	} else
-		I("%s, No definition: %s!\n", __func__, buff);
-
-	hx_generate_ic_info_from_dt(g_proj_id, buff, ts->chip_name, str_max_pt);
-	if (of_property_read_u32(dt, buff, &data) == 0) {
-		ic_data->HX_MAX_PT = data;
-		I("%s,Now parse:%s=%d\n", __func__, buff, ic_data->HX_MAX_PT);
-	} else
-		I("%s, No definition: %s!\n", __func__, buff);
-
-	hx_generate_ic_info_from_dt(g_proj_id, buff, ts->chip_name,
-				    str_int_edge);
-	if (of_property_read_u32(dt, buff, &data) == 0) {
-		ic_data->HX_INT_IS_EDGE = data;
-		I("%s,Now parse:%s=%d\n", __func__, buff,
-		  ic_data->HX_INT_IS_EDGE);
-	} else
-		I("%s, No definition: %s!\n", __func__, buff);
-
-	hx_generate_ic_info_from_dt(g_proj_id, buff, ts->chip_name,
-				    str_stylus_func);
-	if (of_property_read_u32(dt, buff, &data) == 0) {
-		ic_data->HX_STYLUS_FUNC = data;
-		I("%s,Now parse:%s=%d\n", __func__, buff,
-		  ic_data->HX_STYLUS_FUNC);
-	} else
-		I("%s, No definition: %s!\n", __func__, buff);
-
-	hx_generate_fw_name_from_dt(g_proj_id, buff, ts->chip_name,
-				    str_firmware_name_tail);
-	I("%s,buff=%s!\n", __func__, buff);
-#if defined(HX_BOOT_UPGRADE)
-	g_fw_boot_upgrade_name = kzalloc(sizeof(buff), GFP_KERNEL);
-	memcpy(&g_fw_boot_upgrade_name[0], &buff[0], sizeof(buff));
-	I("%s,g_fw_boot_upgrade_name=%s!\n", __func__, g_fw_boot_upgrade_name);
-#endif
-
-	hx_generate_fw_name_from_dt(g_proj_id, buff, ts->chip_name,
-				    str_mp_firmware_name_tail);
-	I("%s,buff=%s!\n", __func__, buff);
-#if defined(HX_ZERO_FLASH)
-	g_fw_mp_upgrade_name = kzalloc(sizeof(buff), GFP_KERNEL);
-	memcpy(&g_fw_mp_upgrade_name[0], &buff[0], sizeof(buff));
-	I("%s,g_fw_mp_upgrade_name=%s!\n", __func__, g_fw_mp_upgrade_name);
-#endif
-
-	I(" DT:rx, tx, bt, pt, int, stylus\n");
-	I(" DT:%d, %d, %d, %d, %d, %d\n", ic_data->HX_RX_NUM,
-	  ic_data->HX_TX_NUM, ic_data->HX_BT_NUM, ic_data->HX_MAX_PT,
-	  ic_data->HX_INT_IS_EDGE, ic_data->HX_STYLUS_FUNC);
-}
-EXPORT_SYMBOL(himax_parse_dt_ic_info);
-#endif
 
 static int himax_spi_read(uint8_t *cmd, uint8_t cmd_len, uint8_t *buf,
 			  uint32_t len)
@@ -398,8 +232,13 @@ static int himax_spi_read(uint8_t *cmd, uint8_t cmd_len, uint8_t *buf,
 		.len = cmd_len + len,
 	};
 
-	t.tx_buf = g_xfer_data;
-	t.rx_buf = g_xfer_data;
+	memset(g_w_xfer_data, 0, t.len);
+	memcpy(g_w_xfer_data, cmd, cmd_len);
+	t.tx_buf = g_w_xfer_data;
+	t.rx_buf = g_r_xfer_data;
+
+	if (len > BUS_RX_CAPACITY)
+		return -EIO;
 
 	spi_message_init(&m);
 	spi_message_add_tail(&t, &m);
@@ -418,7 +257,7 @@ static int himax_spi_read(uint8_t *cmd, uint8_t cmd_len, uint8_t *buf,
 		result = -EIO;
 		goto END;
 	} else {
-		memcpy(buf, g_xfer_data + cmd_len, len);
+		memcpy(buf, g_r_xfer_data + cmd_len, len);
 	}
 
 END:
@@ -450,19 +289,13 @@ static int himax_spi_write(uint8_t *buf, uint32_t length)
 int himax_bus_read(uint8_t cmd, uint8_t *buf, uint32_t len)
 {
 	int result = -1;
-
-	if (len > BUS_R_DLEN) {
-		E("%s: len[%d] is over %d\n", __func__, len, BUS_R_DLEN);
-		return result;
-	}
+	uint8_t *spi_format_buf = g_r_xfer_data;
 
 	mutex_lock(&(private_ts->rw_lock));
-
-	memset(g_xfer_data, 0, BUS_R_HLEN + len);
-	g_xfer_data[0] = 0xF3;
-	g_xfer_data[1] = cmd;
-	g_xfer_data[2] = 0x00;
-	result = himax_spi_read(g_xfer_data, BUS_R_HLEN, buf, len);
+	spi_format_buf[0] = 0xF3;
+	spi_format_buf[1] = cmd;
+	spi_format_buf[2] = 0x00;
+	result = himax_spi_read(spi_format_buf, BUS_R_HLEN, buf, len);
 
 	mutex_unlock(&(private_ts->rw_lock));
 
@@ -470,39 +303,29 @@ int himax_bus_read(uint8_t cmd, uint8_t *buf, uint32_t len)
 }
 EXPORT_SYMBOL(himax_bus_read);
 
-int himax_bus_write(uint8_t cmd, uint8_t *addr, uint8_t *data, uint32_t len)
+int himax_bus_write(uint8_t cmd, uint8_t *data, uint32_t len)
 {
 	int result = -1;
 	uint8_t offset = 0;
 	uint32_t tmp_len = len;
-
-	if (len > BUS_W_DLEN) {
-		E("%s: len[%d] is over %d\n", __func__, len, BUS_W_DLEN);
-		return -EFAULT;
-	}
+	uint8_t *spi_format_buf = g_w_xfer_data;
 
 	mutex_lock(&(private_ts->rw_lock));
 
-	g_xfer_data[0] = 0xF2;
-	g_xfer_data[1] = cmd;
+	spi_format_buf[0] = 0xF2;
+	spi_format_buf[1] = cmd;
 	offset = BUS_W_HLEN;
 
-	if (addr != NULL) {
-		memcpy(g_xfer_data + offset, addr, 4);
-		offset += 4;
-		tmp_len -= 4;
-	}
+	memcpy(spi_format_buf + offset, data, tmp_len);
 
-	if (data != NULL)
-		memcpy(g_xfer_data + offset, data, tmp_len);
-
-	result = himax_spi_write(g_xfer_data, len + BUS_W_HLEN);
+	result = himax_spi_write(spi_format_buf, len + BUS_W_HLEN);
 
 	mutex_unlock(&(private_ts->rw_lock));
 
 	return result;
 }
 EXPORT_SYMBOL(himax_bus_write);
+
 
 void himax_int_enable(int enable)
 {
@@ -1029,6 +852,8 @@ int himax_ts_unregister_interrupt(void)
 static int himax_common_suspend(struct device *dev)
 {
 	struct himax_ts_data *ts = dev_get_drvdata(dev);
+
+	I("%s: enter\n", __func__);
 #if defined(HX_CONFIG_DRM) && !defined(HX_CONFIG_FB)
 	if (!ts->initialized)
 		return -ECANCELED;
@@ -1036,64 +861,63 @@ static int himax_common_suspend(struct device *dev)
 	himax_chip_common_suspend(ts);
 	return 0;
 }
-#if !defined(HX_CONTAINER_SPEED_UP)
-int himax_common_resume(struct device *dev)
+
+static int himax_common_resume(struct device *dev)
 {
 	struct himax_ts_data *ts = dev_get_drvdata(dev);
 
+	I("%s: enter\n", __func__);
 #if defined(HX_CONFIG_DRM) && !defined(HX_CONFIG_FB)
-	if (!ts->initialized) {
+	/*
+	 *	wait until device resume for TDDI
+	 *	TDDI: Touch and display Driver IC
+	 */
+	if (!ts->initialized)
 		if (himax_chip_common_init())
 			return -ECANCELED;
-	}
 #endif
 	himax_chip_common_resume(ts);
 	return 0;
 }
-#endif
 
-int drm_notifier_callback(struct notifier_block *self, unsigned long event,
-			  void *data)
+#if defined(HX_CONFIG_FB)
+int fb_notifier_callback(struct notifier_block *self,
+		unsigned long event, void *data)
 {
-	struct mi_drm_notifier *evdata = data;
+	struct fb_event *evdata = data;
 	int *blank;
 	struct himax_ts_data *ts =
-		container_of(self, struct himax_ts_data, drm_notif);
+	    container_of(self, struct himax_ts_data, fb_notif);
 
-	if (!evdata || !evdata->data || !ts || !ts->spi) {
-		E("%s: Input parameters is NULL\n", __func__);
-		return 0;
-	}
-	if (ic_boot_done != 1) {
-		E("%s: IC is booting\n", __func__);
+
+	I(" %s\n", __func__);
+
+	if (ic_boot_done != 1)
 		return -ECANCELED;
-	}
 
-	D("DRM  %s\n", __func__);
+	if (evdata
+	&& evdata->data
+	&& event == FB_EVENT_BLANK
+	&& ts
+	&& ts->dev) {
+		blank = evdata->data;
 
-	blank = evdata->data;
-	if (event == MI_DRM_EARLY_EVENT_BLANK) {
-		if (*blank == MI_DRM_BLANK_POWERDOWN) {
-			I("event=%lu, *blank=%d\n", event, *blank);
-			flush_workqueue(ts->event_wq);
-			himax_common_suspend(&ts->spi->dev);
-		}
-	} else if (event == MI_DRM_EVENT_BLANK) {
-		if (*blank == MI_DRM_BLANK_UNBLANK) {
-			I("event=%lu, *blank=%d\n", event, *blank);
-			flush_workqueue(ts->event_wq);
-			queue_work(ts->event_wq, &ts->resume_work);
-		}
-	} else if (event == MI_DRM_PRE_EVENT_BLANK) {
-		if (*blank == MI_DRM_BLANK_POWERDOWN) {
-			I("event=%lu, *blank=%d\n", event, *blank);
-			ts->gesture_cust_en[DOUBLE_CLICK_WAKE_UP] =
-				private_ts->db_wakeup;
+		switch (*blank) {
+		case FB_BLANK_UNBLANK:
+			himax_common_resume(ts->dev);
+			break;
+		case FB_BLANK_POWERDOWN:
+		case FB_BLANK_HSYNC_SUSPEND:
+		case FB_BLANK_VSYNC_SUSPEND:
+		case FB_BLANK_NORMAL:
+			himax_common_suspend(ts->dev);
+			break;
 		}
 	}
 
 	return 0;
 }
+#endif
 
 int himax_chip_common_probe(struct spi_device *spi)
 {
@@ -1106,11 +930,17 @@ int himax_chip_common_probe(struct spi_device *spi)
 		return -EIO;
 	}
 
-	g_xfer_data = kzalloc(BUS_RW_MAX_LEN, GFP_KERNEL);
-	if (g_xfer_data == NULL) {
-		E("%s: allocate g_xfer_data failed\n", __func__);
+	g_w_xfer_data = kzalloc(BUS_RW_MAX_LEN, GFP_KERNEL);
+	if (g_w_xfer_data == NULL) {
+		E("%s: allocate g_w_xfer_data failed\n", __func__);
 		ret = -ENOMEM;
-		goto err_alloc_g_xfer_data_failed;
+		goto err_alloc_g_w_xfer_data_failed;
+	}
+
+	g_r_xfer_data = kzalloc(BUS_RX_CAPACITY, GFP_KERNEL);
+	if (!g_r_xfer_data) {
+		ret = -ENOMEM;
+		goto err_alloc_read_failed;
 	}
 
 	ts = kzalloc(sizeof(struct himax_ts_data), GFP_KERNEL);
@@ -1127,7 +957,6 @@ int himax_chip_common_probe(struct spi_device *spi)
 
 	ts->spi = spi;
 	mutex_init(&ts->rw_lock);
-	mutex_init(&ts->reg_lock);
 	ts->dev = &spi->dev;
 	dev_set_drvdata(&spi->dev, ts);
 	spi_set_drvdata(spi, ts);
@@ -1142,9 +971,12 @@ int himax_chip_common_probe(struct spi_device *spi)
 err_common_init_failed:
 	kfree(ts);
 err_alloc_data_failed:
-	kfree(g_xfer_data);
-	g_xfer_data = NULL;
-err_alloc_g_xfer_data_failed:
+	kfree(g_r_xfer_data);
+	g_r_xfer_data = NULL;
+err_alloc_read_failed:
+	kfree(g_w_xfer_data);
+	g_w_xfer_data = NULL;
+err_alloc_g_w_xfer_data_failed:
 
 	return ret;
 }
@@ -1158,7 +990,8 @@ int himax_chip_common_remove(struct spi_device *spi)
 
 	ts->spi = NULL;
 	spi_set_drvdata(spi, NULL);
-	kfree(g_xfer_data);
+	kfree(g_w_xfer_data);
+	kfree(g_r_xfer_data);
 
 	I("%s: completed.\n", __func__);
 

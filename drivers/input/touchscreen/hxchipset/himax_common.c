@@ -16,7 +16,7 @@
 /*#include "himax_common.h"*/
 /*#include "himax_ic_core.h"*/
 #include "himax_inspection.h"
-#include "himax_modular_table.h"
+extern bool _hx83112_init(void);
 
 #if defined(__HIMAX_MOD__)
 int (*hx_msm_drm_register_client)(struct notifier_block *nb);
@@ -50,10 +50,6 @@ uint16_t gest_key_def[GEST_SUP_NUM] = {
 uint8_t *wake_event_buffer;
 #endif
 
-#if !defined(HX_USE_KSYM)
-struct himax_chip_entry himax_ksym_lookup;
-EXPORT_SYMBOL(himax_ksym_lookup);
-#endif
 
 #define SUPPORT_FINGER_DATA_CHECKSUM 0x0F
 #define TS_WAKE_LOCK_TIMEOUT		(5000)
@@ -87,7 +83,14 @@ struct firmware g_embedded_fw = {
 #endif
 
 #if defined(HX_BOOT_UPGRADE) || defined(HX_ZERO_FLASH)
+#if defined(HX_EXCP_RECOVERY)
+int g_zero_event_count;
+#endif
 bool g_boot_upgrade_flag;
+char *g_fw_boot_upgrade_name = BOOT_UPGRADE_FWNAME;
+char *g_fw_mp_upgrade_name = MPAP_FWNAME;
+EXPORT_SYMBOL(g_fw_boot_upgrade_name);
+EXPORT_SYMBOL(g_fw_mp_upgrade_name);
 const struct firmware *hxfw;
 int g_i_FW_VER;
 int g_i_CFG_VER;
@@ -152,6 +155,8 @@ EXPORT_SYMBOL(CID_VER_MIN_FLASH_ADDR);
 /*unsigned long	PANEL_VERSION_ADDR;*/
 uint32_t CFG_TABLE_FLASH_ADDR;
 EXPORT_SYMBOL(CFG_TABLE_FLASH_ADDR);
+uint32_t CFG_TABLE_FLASH_ADDR_T;
+EXPORT_SYMBOL(CFG_TABLE_FLASH_ADDR_T);
 
 unsigned char IC_CHECKSUM;
 EXPORT_SYMBOL(IC_CHECKSUM);
@@ -169,7 +174,6 @@ EXPORT_SYMBOL(hx_EC_event_flag);
 int hx_ED_event_flag;
 EXPORT_SYMBOL(hx_ED_event_flag);
 
-int g_zero_event_count;
 
 #endif
 
@@ -181,6 +185,7 @@ static uint8_t EN_NoiseFilter;
 static uint8_t Last_EN_NoiseFilter;
 
 static int p_point_num = 0xFFFF;
+static uint8_t p_stylus_num = 0xFF;
 static int probe_fail_flag;
 #if defined(HX_USB_DETECT_GLOBAL)
 bool USB_detect_flag;
@@ -255,31 +260,25 @@ static ssize_t himax_self_test(struct seq_file *s, void *v)
 	int val = 0x00;
 	size_t ret = 0;
 
-	I("%s: enter, %d\n", __func__, __LINE__);
-
 	if (private_ts->suspended == 1) {
-		E("%s: please do self test in normal active mode\n", __func__);
 		return HX_INIT_FAIL;
 	}
 
-	himax_int_enable(0);/* disable irq */
-
+	if (private_ts->in_self_test == 1) {
+		return ret;
+	}
 	private_ts->in_self_test = 1;
 
-	val = g_core_fp.fp_chip_self_test(s, v);
-/*
- *#if defined(HX_EXCP_RECOVERY)
- *	HX_EXCP_RESET_ACTIVATE = 1;
- *#endif
- *	himax_int_enable(1); //enable irq
- */
+	himax_int_enable(0);
 
-	private_ts->in_self_test = 0;
+	val = g_core_fp.fp_chip_self_test(s, v);
 
 #if defined(HX_EXCP_RECOVERY)
 	HX_EXCP_RESET_ACTIVATE = 1;
 #endif
 	himax_int_enable(1);
+
+	private_ts->in_self_test = 0;
 
 	return ret;
 }
@@ -289,8 +288,7 @@ static void *himax_self_test_seq_start(struct seq_file *s, loff_t *pos)
 	if (*pos >= 1)
 		return NULL;
 
-
-	return (void *)((unsigned long) *pos + 1);
+	return (void *)((unsigned long)*pos + 1);
 }
 
 static void *himax_self_test_seq_next(struct seq_file *s, void *v, loff_t *pos)
@@ -306,7 +304,7 @@ static int himax_self_test_seq_read(struct seq_file *s, void *v)
 {
 	size_t ret = 0;
 
-	if (chip_test_r_flag) {
+	if (READ_ONCE(chip_test_r_flag)) {
 #if defined(CONFIG_TOUCHSCREEN_HIMAX_INSPECT)
 		if (g_rslt_data)
 			seq_printf(s, "%s", g_rslt_data);
@@ -321,10 +319,10 @@ static int himax_self_test_seq_read(struct seq_file *s, void *v)
 }
 
 static const struct seq_operations himax_self_test_seq_ops = {
-	.start	= himax_self_test_seq_start,
-	.next	= himax_self_test_seq_next,
-	.stop	= himax_self_test_seq_stop,
-	.show	= himax_self_test_seq_read,
+	.start = himax_self_test_seq_start,
+	.next = himax_self_test_seq_next,
+	.stop = himax_self_test_seq_stop,
+	.show = himax_self_test_seq_read,
 };
 
 static int himax_self_test_proc_open(struct inode *inode, struct file *file)
@@ -333,7 +331,7 @@ static int himax_self_test_proc_open(struct inode *inode, struct file *file)
 };
 
 static ssize_t himax_self_test_write(struct file *filp, const char __user *buff,
-			size_t len, loff_t *data)
+				     size_t len, loff_t *data)
 {
 	char buf[80];
 
@@ -345,13 +343,7 @@ static ssize_t himax_self_test_write(struct file *filp, const char __user *buff,
 	if (copy_from_user(buf, buff, len))
 		return -EFAULT;
 
-	if (buf[0] == 'r') {
-		chip_test_r_flag = true;
-		I("%s: Start to read chip test data.\n", __func__);
-	}	else {
-		chip_test_r_flag = false;
-		I("%s: Back to do self test.\n", __func__);
-	}
+	WRITE_ONCE(chip_test_r_flag, buf[0] == 'r');
 
 	return len;
 }
@@ -817,22 +809,22 @@ void himax_parse_assign_cmd(uint32_t addr, uint8_t *cmd, int len)
 
 	switch (len) {
 	case 1:
-		cmd[0] = addr;
+		WRITE_ONCE(cmd[0], addr);
 		/*I("%s: cmd[0] = 0x%02X\n", __func__, cmd[0]);*/
 		break;
 
 	case 2:
-		cmd[0] = addr % 0x100;
-		cmd[1] = (addr >> 8) % 0x100;
+		WRITE_ONCE(cmd[0], addr % 0x100);
+		WRITE_ONCE(cmd[1], (addr >> 8) % 0x100);
 		/*I("%s: cmd[0] = 0x%02X,cmd[1] = 0x%02X\n",*/
 		/*	__func__, cmd[0], cmd[1]);*/
 		break;
 
 	case 4:
-		cmd[0] = addr % 0x100;
-		cmd[1] = (addr >> 8) % 0x100;
-		cmd[2] = (addr >> 16) % 0x100;
-		cmd[3] = addr / 0x1000000;
+		WRITE_ONCE(cmd[0], addr % 0x100);
+		WRITE_ONCE(cmd[1], (addr >> 8) % 0x100);
+		WRITE_ONCE(cmd[2], (addr >> 16) % 0x100);
+		WRITE_ONCE(cmd[3], addr / 0x1000000);
 		/*  I("%s: cmd[0] = 0x%02X,cmd[1] = 0x%02X,*/
 		/*cmd[2] = 0x%02X,cmd[3] = 0x%02X\n", */
 		/* __func__, cmd[0], cmd[1], cmd[2], cmd[3]);*/
@@ -926,40 +918,43 @@ int himax_input_register(struct himax_ts_data *ts)
 		ret = NO_ERR;
 	} else {
 		E("%s: input register fail\n", __func__);
+		input_free_device(ts->input_dev);
 		ret = INPUT_REGISTER_FAIL;
 		goto input_device_fail;
 	}
 
-	if (!ic_data->HX_PEN_FUNC)
+	if (!ic_data->HX_STYLUS_FUNC)
 		goto skip_pen_operation;
 
-	set_bit(EV_SYN, ts->hx_pen_dev->evbit);
-	set_bit(EV_ABS, ts->hx_pen_dev->evbit);
-	set_bit(EV_KEY, ts->hx_pen_dev->evbit);
-	set_bit(BTN_TOUCH, ts->hx_pen_dev->keybit);
-	set_bit(INPUT_PROP_DIRECT, ts->hx_pen_dev->propbit);
+	set_bit(EV_SYN, ts->stylus_dev->evbit);
+	set_bit(EV_ABS, ts->stylus_dev->evbit);
+	set_bit(EV_KEY, ts->stylus_dev->evbit);
+	set_bit(BTN_TOUCH, ts->stylus_dev->keybit);
+	set_bit(INPUT_PROP_DIRECT, ts->stylus_dev->propbit);
 
-	set_bit(BTN_TOOL_PEN, ts->hx_pen_dev->keybit);
-	set_bit(BTN_TOOL_RUBBER, ts->hx_pen_dev->keybit);
+	set_bit(BTN_TOOL_PEN, ts->stylus_dev->keybit);
+	set_bit(BTN_TOOL_RUBBER, ts->stylus_dev->keybit);
 
-	input_set_abs_params(ts->hx_pen_dev, ABS_PRESSURE, 0, 4095, 0, 0);
-	input_set_abs_params(ts->hx_pen_dev, ABS_DISTANCE, 0, 1, 0, 0);
-	input_set_abs_params(ts->hx_pen_dev, ABS_TILT_X, -60, 60, 0, 0);
-	input_set_abs_params(ts->hx_pen_dev, ABS_TILT_Y, -60, 60, 0, 0);
-	/*input_set_capability(ts->hx_pen_dev, EV_SW, SW_PEN_INSERT);*/
-	input_set_capability(ts->hx_pen_dev, EV_KEY, BTN_TOUCH);
-	input_set_capability(ts->hx_pen_dev, EV_KEY, BTN_STYLUS);
-	input_set_capability(ts->hx_pen_dev, EV_KEY, BTN_STYLUS2);
+	input_set_abs_params(ts->stylus_dev, ABS_PRESSURE, 0, 4095, 0, 0);
+	input_set_abs_params(ts->stylus_dev, ABS_DISTANCE, 0, 1, 0, 0);
+	input_set_abs_params(ts->stylus_dev, ABS_TILT_X, -60, 60, 0, 0);
+	input_set_abs_params(ts->stylus_dev, ABS_TILT_Y, -60, 60, 0, 0);
+	/*input_set_capability(ts->stylus_dev, EV_SW, SW_PEN_INSERT);*/
+	input_set_capability(ts->stylus_dev, EV_KEY, BTN_TOUCH);
+	input_set_capability(ts->stylus_dev, EV_KEY, BTN_STYLUS);
+	input_set_capability(ts->stylus_dev, EV_KEY, BTN_STYLUS2);
 
-	input_set_abs_params(ts->hx_pen_dev, ABS_X, ts->pdata->abs_x_min,
+	input_set_abs_params(ts->stylus_dev, ABS_X, ts->pdata->abs_x_min,
 			ts->pdata->abs_x_max, ts->pdata->abs_x_fuzz, 0);
-	input_set_abs_params(ts->hx_pen_dev, ABS_Y, ts->pdata->abs_y_min,
+	input_set_abs_params(ts->stylus_dev, ABS_Y, ts->pdata->abs_y_min,
 			ts->pdata->abs_y_max, ts->pdata->abs_y_fuzz, 0);
 
-	if (himax_input_register_device(ts->hx_pen_dev) == 0) {
+	if (himax_input_register_device(ts->stylus_dev) == 0) {
 		ret = NO_ERR;
 	} else {
 		E("%s: input register pen fail\n", __func__);
+		input_unregister_device(ts->input_dev);
+		input_free_device(ts->stylus_dev);
 		ret = INPUT_REGISTER_FAIL;
 		goto input_device_fail;
 	}
@@ -974,40 +969,18 @@ input_device_fail:
 EXPORT_SYMBOL(himax_input_register);
 
 #if defined(HX_BOOT_UPGRADE) || defined(HX_ZERO_FLASH)
-static int himax_auto_update_check(void)
-{
-	int32_t ret;
-
-	I("%s: Entering!\n", __func__);
-	if (g_core_fp.fp_fw_ver_bin() == 0) {
-		if (((ic_data->vendor_fw_ver < g_i_FW_VER)
-		|| (ic_data->vendor_config_ver < g_i_CFG_VER))) {
-			I("%s: Need update\n", __func__);
-			ret = 0;
-		} else {
-			I("%s: Need not update!\n", __func__);
-			ret = 1;
-		}
-	} else {
-		E("%s: FW bin fail!\n", __func__);
-		ret = 1;
-	}
-
-	return ret;
-}
-
 static int i_get_FW(void)
 {
 	int ret = -1;
 	int result = NO_ERR;
 
-	I("%s: file name = %s\n", __func__, BOOT_UPGRADE_FWNAME);
-	ret = request_firmware(&hxfw, BOOT_UPGRADE_FWNAME, private_ts->dev);
+	ret = request_firmware(&hxfw, g_fw_boot_upgrade_name, private_ts->dev);
+	I("%s: request file %s finished\n", __func__, g_fw_boot_upgrade_name);
 	if (ret < 0) {
 #if defined(__EMBEDDED_FW__)
 		hxfw = &g_embedded_fw;
 		I("%s: Not find FW in userspace, use embedded FW(size:%zu)",
-			__func__, g_embedded_fw.size);
+		  __func__, g_embedded_fw.size);
 		result = HX_EMBEDDED_FW;
 #else
 		E("%s,%d: error code = %d\n", __func__, __LINE__, ret);
@@ -1020,32 +993,30 @@ static int i_get_FW(void)
 
 static int i_update_FW(void)
 {
-#if !defined(HX_ZERO_FLASH)
 	int upgrade_times = 0;
 	int8_t ret = 0;
-#endif
 	int8_t result = 0;
 
-	himax_int_enable(0);
-
+update_retry:
 #if defined(HX_ZERO_FLASH)
 
-	g_core_fp.fp_firmware_update_0f(hxfw);
+	ret = g_core_fp.fp_firmware_update_0f(hxfw, 0);
+	if (ret != 0) {
+		upgrade_times++;
+		E("%s: TP upgrade error, upgrade_times = %d\n", __func__,
+		  upgrade_times);
 
-	g_core_fp.fp_reload_disable(0);
+		if (upgrade_times < 3)
+			goto update_retry;
+		else
+			result = -1;
 
-	g_core_fp.fp_power_on_init();
-
-	g_core_fp.fp_read_FW_ver();
-
-	g_core_fp.fp_touch_information();
-
-	g_core_fp.fp_calc_touch_data_size();
-
-	result = 1;/*upgrade success*/
+	} else {
+		result = 1;
+		I("%s: TP upgrade OK\n", __func__);
+	}
 
 #else
-update_retry:
 
 	if (hxfw->size == FW_SIZE_32k)
 		ret = g_core_fp.fp_fts_ctpm_fw_upgrade_with_sys_fs_32k(
@@ -1062,71 +1033,42 @@ update_retry:
 	else if (hxfw->size == FW_SIZE_128k)
 		ret = g_core_fp.fp_fts_ctpm_fw_upgrade_with_sys_fs_128k(
 			(unsigned char *)hxfw->data, hxfw->size, false);
+	else if (hxfw->size == FW_SIZE_255k)
+		ret = g_core_fp.fp_fts_ctpm_fw_upgrade_with_sys_fs_255k(
+			(unsigned char *)hxfw->data, hxfw->size, false);
 
 	if (ret == 0) {
 		upgrade_times++;
-		E("%s: TP upgrade error, upgrade_times = %d\n",
-				__func__, upgrade_times);
+		E("%s: TP upgrade error, upgrade_times = %d\n", __func__,
+		  upgrade_times);
 
 		if (upgrade_times < 3)
 			goto update_retry;
 		else
 			result = -1;
 
-
 	} else {
-		g_core_fp.fp_power_on_init();
-		g_core_fp.fp_read_FW_ver();
-		g_core_fp.fp_touch_information();
-		g_core_fp.fp_calc_touch_data_size();
-		result = 1;/*upgrade success*/
+		result = 1;
 		I("%s: TP upgrade OK\n", __func__);
 	}
 #endif
 
-	himax_int_enable(1);
-
 	return result;
 }
 #endif
-/*
- *static int himax_loadSensorConfig(struct himax_i2c_platform_data *pdata)
- *{
- *	I("%s: initialization complete\n", __func__);
- *	return NO_ERR;
- *}
- */
 #if defined(HX_EXCP_RECOVERY)
 static void himax_excp_hw_reset(void)
 {
-#if defined(HX_ZERO_FLASH)
-	int result = 0;
-#endif
 	if (g_ts_dbg != 0)
 		I("%s: Entering\n", __func__);
 
 	I("%s: START EXCEPTION Reset\n", __func__);
 
-	if (private_ts->in_self_test == 1) {
-		I("%s: In self test, not TP EXCEPTION Reset\n", __func__);
-		return;
-	}
-
-	/*g_core_fp.fp_excp_ic_reset();*/
 #if defined(HX_ZERO_FLASH)
 	I("%s: It will update fw after exception event in zero flash mode!\n",
 		__func__);
-	result = g_core_fp.fp_0f_operation_dirly();
-	if (result) {
-		E("%s: Something is wrong! Skip Update with zero flash!\n",
-			__func__);
-		goto ESCAPE_0F_UPDATE;
-	}
-	g_core_fp.fp_reload_disable(0);
-	g_core_fp.fp_sense_on(0x00);
+	g_core_fp.fp_0f_op_file_dirly(g_fw_boot_upgrade_name);
 	himax_report_all_leave_event(private_ts);
-	himax_int_enable(1);
-ESCAPE_0F_UPDATE:
 #else
 	g_core_fp.fp_excp_ic_reset();
 #endif
@@ -1358,37 +1300,13 @@ int himax_report_data_init(void)
 #endif
 
 	if (g_target_report_data != NULL) {
-		if (ic_data->HX_PEN_FUNC) {
-			kfree(g_target_report_data->p_on);
-			g_target_report_data->p_on = NULL;
-			kfree(g_target_report_data->p_tilt_y);
-			g_target_report_data->p_tilt_y = NULL;
-			kfree(g_target_report_data->p_btn2);
-			g_target_report_data->p_btn2 = NULL;
-			kfree(g_target_report_data->p_btn);
-			g_target_report_data->p_btn = NULL;
-			kfree(g_target_report_data->p_tilt_x);
-			g_target_report_data->p_tilt_x = NULL;
-			kfree(g_target_report_data->p_hover);
-			g_target_report_data->p_hover = NULL;
-			kfree(g_target_report_data->pen_id);
-			g_target_report_data->pen_id = NULL;
-			kfree(g_target_report_data->p_w);
-			g_target_report_data->p_w = NULL;
-			kfree(g_target_report_data->p_y);
-			g_target_report_data->p_y = NULL;
-			kfree(g_target_report_data->p_x);
-			g_target_report_data->p_x = NULL;
+		if (ic_data->HX_STYLUS_FUNC) {
+			kfree(g_target_report_data->s);
+			g_target_report_data->s = NULL;
 		}
 
-		kfree(g_target_report_data->finger_id);
-		g_target_report_data->finger_id = NULL;
-		kfree(g_target_report_data->w);
-		g_target_report_data->w = NULL;
-		kfree(g_target_report_data->y);
-		g_target_report_data->y = NULL;
-		kfree(g_target_report_data->x);
-		g_target_report_data->x = NULL;
+		kfree(g_target_report_data->p);
+		g_target_report_data->p = NULL;
 		kfree(g_target_report_data);
 		g_target_report_data = NULL;
 	}
@@ -1396,217 +1314,102 @@ int himax_report_data_init(void)
 	hx_touch_data->touch_all_size = g_core_fp.fp_get_touch_data_size();
 	hx_touch_data->raw_cnt_max = ic_data->HX_MAX_PT / 4;
 	hx_touch_data->raw_cnt_rmd = ic_data->HX_MAX_PT % 4;
-	/* more than 4 fingers */
 	if (hx_touch_data->raw_cnt_rmd != 0x00) {
 		hx_touch_data->rawdata_size =
-			g_core_fp.fp_cal_data_len(
-				hx_touch_data->raw_cnt_rmd,
-				ic_data->HX_MAX_PT,
-				hx_touch_data->raw_cnt_max);
+			g_core_fp.fp_cal_data_len(hx_touch_data->raw_cnt_rmd,
+						  ic_data->HX_MAX_PT,
+						  hx_touch_data->raw_cnt_max);
 
-		hx_touch_data->touch_info_size = (ic_data->HX_MAX_PT
-				+ hx_touch_data->raw_cnt_max + 2) * 4;
-	} else { /* less than 4 fingers */
+		hx_touch_data->touch_info_size =
+			(ic_data->HX_MAX_PT + hx_touch_data->raw_cnt_max + 2) *
+			4;
+	} else {
 		hx_touch_data->rawdata_size =
-			g_core_fp.fp_cal_data_len(
-				hx_touch_data->raw_cnt_rmd,
-				ic_data->HX_MAX_PT,
-				hx_touch_data->raw_cnt_max);
+			g_core_fp.fp_cal_data_len(hx_touch_data->raw_cnt_rmd,
+						  ic_data->HX_MAX_PT,
+						  hx_touch_data->raw_cnt_max);
 
-		hx_touch_data->touch_info_size = (ic_data->HX_MAX_PT
-				+ hx_touch_data->raw_cnt_max + 1) * 4;
+		hx_touch_data->touch_info_size =
+			(ic_data->HX_MAX_PT + hx_touch_data->raw_cnt_max + 1) *
+			4;
 	}
 
-	if (ic_data->HX_PEN_FUNC) {
+	if (ic_data->HX_STYLUS_FUNC) {
 		hx_touch_data->touch_info_size += PEN_INFO_SZ;
 		hx_touch_data->rawdata_size -= PEN_INFO_SZ;
 	}
 
-	if ((ic_data->HX_TX_NUM
-	* ic_data->HX_RX_NUM
-	+ ic_data->HX_TX_NUM
-	+ ic_data->HX_RX_NUM)
-	% hx_touch_data->rawdata_size == 0)
+	if ((ic_data->HX_TX_NUM * ic_data->HX_RX_NUM + ic_data->HX_TX_NUM +
+	     ic_data->HX_RX_NUM) %
+		    hx_touch_data->rawdata_size ==
+	    0)
 		hx_touch_data->rawdata_frame_size =
-			(ic_data->HX_TX_NUM
-			* ic_data->HX_RX_NUM
-			+ ic_data->HX_TX_NUM
-			+ ic_data->HX_RX_NUM)
-			/ hx_touch_data->rawdata_size;
+			(ic_data->HX_TX_NUM * ic_data->HX_RX_NUM +
+			 ic_data->HX_TX_NUM + ic_data->HX_RX_NUM) /
+			hx_touch_data->rawdata_size;
 	else
 		hx_touch_data->rawdata_frame_size =
-			(ic_data->HX_TX_NUM
-			* ic_data->HX_RX_NUM
-			+ ic_data->HX_TX_NUM
-			+ ic_data->HX_RX_NUM)
-			/ hx_touch_data->rawdata_size
-			+ 1;
+			(ic_data->HX_TX_NUM * ic_data->HX_RX_NUM +
+			 ic_data->HX_TX_NUM + ic_data->HX_RX_NUM) /
+				hx_touch_data->rawdata_size +
+			1;
 
-	I("%s:rawdata_fsz = %d,HX_MAX_PT:%d,hx_raw_cnt_max:%d\n",
-		__func__,
-		hx_touch_data->rawdata_frame_size,
-		ic_data->HX_MAX_PT,
-		hx_touch_data->raw_cnt_max);
-	I("%s:hx_raw_cnt_rmd:%d,g_hx_rawdata_size:%d,touch_info_size:%d\n",
-		__func__,
-		hx_touch_data->raw_cnt_rmd,
-		hx_touch_data->rawdata_size,
-		hx_touch_data->touch_info_size);
-
-	hx_touch_data->hx_coord_buf = kzalloc(sizeof(uint8_t)
-			* (hx_touch_data->touch_info_size),
-			GFP_KERNEL);
+	hx_touch_data->hx_coord_buf = kzalloc(
+		sizeof(uint8_t) * (hx_touch_data->touch_info_size), GFP_KERNEL);
 
 	if (hx_touch_data->hx_coord_buf == NULL)
 		goto mem_alloc_fail_coord_buf;
 
 #if defined(HX_SMART_WAKEUP)
-	wake_event_buffer = kcalloc(hx_touch_data->event_size,
-			sizeof(uint8_t), GFP_KERNEL);
+	wake_event_buffer =
+		kcalloc(hx_touch_data->event_size, sizeof(uint8_t), GFP_KERNEL);
 	if (wake_event_buffer == NULL)
 		goto mem_alloc_fail_smwp;
 
-	hx_touch_data->hx_event_buf = kzalloc(sizeof(uint8_t)
-			* (hx_touch_data->event_size), GFP_KERNEL);
+	hx_touch_data->hx_event_buf = kzalloc(
+		sizeof(uint8_t) * (hx_touch_data->event_size), GFP_KERNEL);
 	if (hx_touch_data->hx_event_buf == NULL)
 		goto mem_alloc_fail_event_buf;
 #endif
 
-	hx_touch_data->hx_rawdata_buf = kzalloc(sizeof(uint8_t)
-		* (hx_touch_data->touch_all_size
-		- hx_touch_data->touch_info_size),
-		GFP_KERNEL);
+	hx_touch_data->hx_rawdata_buf =
+		kzalloc(sizeof(uint8_t) * (hx_touch_data->touch_all_size -
+					   hx_touch_data->touch_info_size),
+			GFP_KERNEL);
 	if (hx_touch_data->hx_rawdata_buf == NULL)
 		goto mem_alloc_fail_rawdata_buf;
 
 	if (g_target_report_data == NULL) {
-		g_target_report_data =
-			kzalloc(sizeof(struct himax_target_report_data),
-			GFP_KERNEL);
+		g_target_report_data = kzalloc(
+			sizeof(struct himax_target_report_data), GFP_KERNEL);
 		if (g_target_report_data == NULL)
 			goto mem_alloc_fail_report_data;
-/*
- *#if defined(HX_SMART_WAKEUP)
- *		g_target_report_data->SMWP_event_chk = 0;
- *#endif
- *		I("%s: SMWP_event_chk = %d\n", __func__,
- *			g_target_report_data->SMWP_event_chk);
- */
-		g_target_report_data->x = kzalloc(sizeof(int)
-				* (ic_data->HX_MAX_PT), GFP_KERNEL);
-		if (g_target_report_data->x == NULL)
-			goto mem_alloc_fail_report_data_x;
 
-		g_target_report_data->y = kzalloc(sizeof(int)
-				* (ic_data->HX_MAX_PT), GFP_KERNEL);
-		if (g_target_report_data->y == NULL)
-			goto mem_alloc_fail_report_data_y;
-
-		g_target_report_data->w = kzalloc(sizeof(int)
-				* (ic_data->HX_MAX_PT), GFP_KERNEL);
-		if (g_target_report_data->w == NULL)
-			goto mem_alloc_fail_report_data_w;
-
-		g_target_report_data->finger_id = kzalloc(sizeof(int)
-				* (ic_data->HX_MAX_PT), GFP_KERNEL);
-		if (g_target_report_data->finger_id == NULL)
-			goto mem_alloc_fail_report_data_fid;
-
-		if (!ic_data->HX_PEN_FUNC)
-			goto skip_pen_operation;
-
-		g_target_report_data->p_x = kzalloc(sizeof(int)*2, GFP_KERNEL);
-		if (g_target_report_data->p_x == NULL)
-			goto mem_alloc_fail_report_data_px;
-
-		g_target_report_data->p_y = kzalloc(sizeof(int)*2, GFP_KERNEL);
-		if (g_target_report_data->p_y == NULL)
-			goto mem_alloc_fail_report_data_py;
-
-		g_target_report_data->p_w = kzalloc(sizeof(int)*2, GFP_KERNEL);
-		if (g_target_report_data->p_w == NULL)
-			goto mem_alloc_fail_report_data_pw;
-
-		g_target_report_data->pen_id = kzalloc(sizeof(int)*2,
+		g_target_report_data->p =
+			kzalloc(sizeof(struct himax_target_point_data) *
+					(ic_data->HX_MAX_PT),
 				GFP_KERNEL);
-		if (g_target_report_data->pen_id == NULL)
-			goto mem_alloc_fail_report_data_pid;
+		if (g_target_report_data->p == NULL)
+			goto mem_alloc_fail_report_data_p;
 
-		g_target_report_data->p_hover = kzalloc(sizeof(int)*2,
+		if (!ic_data->HX_STYLUS_FUNC)
+			goto skip_stylus_operation;
+
+		g_target_report_data->s =
+			kzalloc(sizeof(struct himax_target_stylus_data) * 2,
 				GFP_KERNEL);
-		if (g_target_report_data->p_hover == NULL)
-			goto mem_alloc_fail_report_data_ph;
-
-		g_target_report_data->p_tilt_x = kzalloc(sizeof(int)*2,
-				GFP_KERNEL);
-		if (g_target_report_data->p_tilt_x == NULL)
-			goto mem_alloc_fail_report_data_ptx;
-
-		g_target_report_data->p_btn = kzalloc(sizeof(int)*2,
-				GFP_KERNEL);
-		if (g_target_report_data->p_btn == NULL)
-			goto mem_alloc_fail_report_data_pb;
-
-		g_target_report_data->p_btn2 = kzalloc(sizeof(int)*2,
-				GFP_KERNEL);
-		if (g_target_report_data->p_btn2 == NULL)
-			goto mem_alloc_fail_report_data_pb2;
-
-		g_target_report_data->p_tilt_y = kzalloc(sizeof(int)*2,
-				GFP_KERNEL);
-		if (g_target_report_data->p_tilt_y == NULL)
-			goto mem_alloc_fail_report_data_pty;
-
-		g_target_report_data->p_on = kzalloc(sizeof(int)*2, GFP_KERNEL);
-		if (g_target_report_data->p_on == NULL)
-			goto mem_alloc_fail_report_data_pon;
+		if (g_target_report_data->s == NULL)
+			goto mem_alloc_fail_report_data_s;
 	}
 
-skip_pen_operation:
+skip_stylus_operation:
 
 	return NO_ERR;
 
-mem_alloc_fail_report_data_pon:
-	kfree(g_target_report_data->p_tilt_y);
-	g_target_report_data->p_tilt_y = NULL;
-mem_alloc_fail_report_data_pty:
-	kfree(g_target_report_data->p_btn2);
-	g_target_report_data->p_btn2 = NULL;
-mem_alloc_fail_report_data_pb2:
-	kfree(g_target_report_data->p_btn);
-	g_target_report_data->p_btn = NULL;
-mem_alloc_fail_report_data_pb:
-	kfree(g_target_report_data->p_tilt_x);
-	g_target_report_data->p_tilt_x = NULL;
-mem_alloc_fail_report_data_ptx:
-	kfree(g_target_report_data->p_hover);
-	g_target_report_data->p_hover = NULL;
-mem_alloc_fail_report_data_ph:
-	kfree(g_target_report_data->pen_id);
-	g_target_report_data->pen_id = NULL;
-mem_alloc_fail_report_data_pid:
-	kfree(g_target_report_data->p_w);
-	g_target_report_data->p_w = NULL;
-mem_alloc_fail_report_data_pw:
-	kfree(g_target_report_data->p_y);
-	g_target_report_data->p_y = NULL;
-mem_alloc_fail_report_data_py:
-	kfree(g_target_report_data->p_x);
-	g_target_report_data->p_x = NULL;
-mem_alloc_fail_report_data_px:
-
-	kfree(g_target_report_data->finger_id);
-	g_target_report_data->finger_id = NULL;
-mem_alloc_fail_report_data_fid:
-	kfree(g_target_report_data->w);
-	g_target_report_data->w = NULL;
-mem_alloc_fail_report_data_w:
-	kfree(g_target_report_data->y);
-	g_target_report_data->y = NULL;
-mem_alloc_fail_report_data_y:
-	kfree(g_target_report_data->x);
-	g_target_report_data->x = NULL;
-mem_alloc_fail_report_data_x:
+mem_alloc_fail_report_data_s:
+	kfree(g_target_report_data->p);
+	g_target_report_data->p = NULL;
+mem_alloc_fail_report_data_p:
 	kfree(g_target_report_data);
 	g_target_report_data = NULL;
 mem_alloc_fail_report_data:
@@ -1632,37 +1435,13 @@ EXPORT_SYMBOL(himax_report_data_init);
 
 void himax_report_data_deinit(void)
 {
-	if (ic_data->HX_PEN_FUNC) {
-		kfree(g_target_report_data->p_on);
-		g_target_report_data->p_on = NULL;
-		kfree(g_target_report_data->p_tilt_y);
-		g_target_report_data->p_tilt_y = NULL;
-		kfree(g_target_report_data->p_btn2);
-		g_target_report_data->p_btn2 = NULL;
-		kfree(g_target_report_data->p_btn);
-		g_target_report_data->p_btn = NULL;
-		kfree(g_target_report_data->p_tilt_x);
-		g_target_report_data->p_tilt_x = NULL;
-		kfree(g_target_report_data->p_hover);
-		g_target_report_data->p_hover = NULL;
-		kfree(g_target_report_data->pen_id);
-		g_target_report_data->pen_id = NULL;
-		kfree(g_target_report_data->p_w);
-		g_target_report_data->p_w = NULL;
-		kfree(g_target_report_data->p_y);
-		g_target_report_data->p_y = NULL;
-		kfree(g_target_report_data->p_x);
-		g_target_report_data->p_x = NULL;
+	if (ic_data->HX_STYLUS_FUNC) {
+		kfree(g_target_report_data->s);
+		g_target_report_data->s = NULL;
 	}
 
-	kfree(g_target_report_data->finger_id);
-	g_target_report_data->finger_id = NULL;
-	kfree(g_target_report_data->w);
-	g_target_report_data->w = NULL;
-	kfree(g_target_report_data->y);
-	g_target_report_data->y = NULL;
-	kfree(g_target_report_data->x);
-	g_target_report_data->x = NULL;
+	kfree(g_target_report_data->p);
+	g_target_report_data->p = NULL;
 	kfree(g_target_report_data);
 	g_target_report_data = NULL;
 
@@ -1868,11 +1647,11 @@ END_FUNCTION:
 
 #if defined(HX_EXCP_RECOVERY)
 #if defined(HX_ZERO_FLASH)
-void hx_update_dirly_0f(void)
-{
-	I("It will update fw after exception event in zero flash mode!\n");
-	g_core_fp.fp_0f_operation_dirly();
-}
+
+
+
+
+
 #endif
 static int himax_ts_event_check(struct himax_ts_data *ts,
 		uint8_t *buf, int ts_path, int ts_status)
@@ -1916,7 +1695,7 @@ static int himax_ts_event_check(struct himax_ts_data *ts,
 				ts_path, ts_status, length);
 
 	if (ts_path == HX_REPORT_COORD || ts_path == HX_REPORT_COORD_RAWDATA) {
-		if (ic_data->HX_PEN_FUNC)
+		if (ic_data->HX_STYLUS_FUNC)
 			length -= PEN_INFO_SZ;
 		for (loop_i = 0; loop_i < length; loop_i++) {
 			/* case 1 EXCEEPTION recovery flow */
@@ -1969,8 +1748,7 @@ static int himax_ts_event_check(struct himax_ts_data *ts,
 	if ((hx_excp_event == length || hx_zero_event == length)
 		&& (HX_HW_RESET_ACTIVATE == 0)
 		&& (HX_EXCP_RESET_ACTIVATE == 0)
-		&& (hx_touch_data->diag_cmd == 0)
-		&& (ts->in_self_test == 0)) {
+		&& (hx_touch_data->diag_cmd == 0)) {
 		shaking_ret = g_core_fp.fp_ic_excp_recovery(
 			hx_excp_event, hx_zero_event, length);
 
@@ -2044,7 +1822,7 @@ static int himax_distribute_touch_data(uint8_t *buf,
 {
 	uint8_t hx_state_info_pos = hx_touch_data->touch_info_size - 3;
 
-	if (ic_data->HX_PEN_FUNC)
+	if (ic_data->HX_STYLUS_FUNC)
 		hx_state_info_pos -= PEN_INFO_SZ;
 
 	if (g_ts_dbg != 0)
@@ -2123,7 +1901,7 @@ int himax_parse_report_points(struct himax_ts_data *ts,
 
 	base = hx_touch_data->touch_info_size;
 
-	if (!ic_data->HX_PEN_FUNC)
+	if (!ic_data->HX_STYLUS_FUNC)
 		goto skip_pen_operation;
 
 	p_p_on = 0;
@@ -2152,36 +1930,36 @@ int himax_parse_report_points(struct himax_ts_data *ts,
 	&& p_x <= ts->pdata->abs_x_max
 	&& p_y >= 0
 	&& p_y <= ts->pdata->abs_y_max) {
-		g_target_report_data->p_x[0] = p_x;
-		g_target_report_data->p_y[0] = p_y;
-		g_target_report_data->p_w[0] = p_w;
-		g_target_report_data->p_hover[0] = p_hover;
-		g_target_report_data->pen_id[0] = 1;
-		g_target_report_data->p_btn[0] = p_btn;
-		g_target_report_data->p_btn2[0] = p_btn2;
-		g_target_report_data->p_tilt_x[0] = p_tilt_x;
-		g_target_report_data->p_tilt_y[0] = p_tilt_y;
-		g_target_report_data->p_on[0] = 1;
-		ts->hx_point_num++;
+		g_target_report_data->s[0].x = p_x;
+		g_target_report_data->s[0].y = p_y;
+		g_target_report_data->s[0].w = p_w;
+		g_target_report_data->s[0].hover = p_hover;
+		g_target_report_data->s[0].id = 1;
+		g_target_report_data->s[0].btn = p_btn;
+		g_target_report_data->s[0].btn2 = p_btn2;
+		g_target_report_data->s[0].tilt_x = p_tilt_x;
+		g_target_report_data->s[0].tilt_y = p_tilt_y;
+		g_target_report_data->s[0].on = 1;
+		ts->hx_stylus_num++;
 	} else {/* report coordinates */
-		g_target_report_data->p_x[0] = 0;
-		g_target_report_data->p_y[0] = 0;
-		g_target_report_data->p_w[0] = 0;
-		g_target_report_data->p_hover[0] = 0;
-		g_target_report_data->pen_id[0] = 0;
-		g_target_report_data->p_btn[0] = 0;
-		g_target_report_data->p_btn2[0] = 0;
-		g_target_report_data->p_tilt_x[0] = 0;
-		g_target_report_data->p_tilt_y[0] = 0;
-		g_target_report_data->p_on[0] = 0;
+		g_target_report_data->s[0].x = 0;
+		g_target_report_data->s[0].y = 0;
+		g_target_report_data->s[0].w = 0;
+		g_target_report_data->s[0].hover = 0;
+		g_target_report_data->s[0].id = 0;
+		g_target_report_data->s[0].btn = 0;
+		g_target_report_data->s[0].btn2 = 0;
+		g_target_report_data->s[0].tilt_x = 0;
+		g_target_report_data->s[0].tilt_y = 0;
+		g_target_report_data->s[0].on = 0;
 	}
 
 	if (g_ts_dbg != 0) {
-		if (p_p_on != g_target_report_data->p_on[0]) {
+		if (p_p_on != g_target_report_data->s[0].on) {
 			I("p_on[0] = %d, hx_point_num=%d\n",
-				g_target_report_data->p_on[0],
+				g_target_report_data->s[0].on,
 				ts->hx_point_num);
-			p_p_on = g_target_report_data->p_on[0];
+			p_p_on = g_target_report_data->s[0].on;
 		}
 	}
 skip_pen_operation:
@@ -2227,17 +2005,17 @@ skip_pen_operation:
 		&& y <= ts->pdata->abs_y_max) {
 			hx_touch_data->finger_num--;
 
-			g_target_report_data->x[loop_i] = x;
-			g_target_report_data->y[loop_i] = y;
-			g_target_report_data->w[loop_i] = w;
-			g_target_report_data->finger_id[loop_i] = 1;
+			g_target_report_data->p[loop_i].x = x;
+			g_target_report_data->p[loop_i].y = y;
+			g_target_report_data->p[loop_i].w = w;
+			g_target_report_data->p[loop_i].id = 1;
 
-			/*I("%s: g_target_report_data->x[loop_i]=%d,*/
-			/*g_target_report_data->y[loop_i]=%d,*/
-			/*g_target_report_data->w[loop_i]=%d",*/
-			/*__func__, g_target_report_data->x[loop_i],*/
-			/*g_target_report_data->y[loop_i],*/
-			/*g_target_report_data->w[loop_i]); */
+			/*I("%s: g_target_report_data->p[loop_i].x=%d,*/
+			/*g_target_report_data->p[loop_i].y=%d,*/
+			/*g_target_report_data->p[loop_i].w=%d",*/
+			/*__func__, g_target_report_data->p[loop_i].x,*/
+			/*g_target_report_data->p[loop_i].y,*/
+			/*g_target_report_data->p[loop_i].w); */
 
 
 			if (!ts->first_pressed) {
@@ -2251,10 +2029,10 @@ skip_pen_operation:
 			ts->pre_finger_mask = ts->pre_finger_mask
 					+ (1 << loop_i);
 		} else {/* report coordinates */
-			g_target_report_data->x[loop_i] = x;
-			g_target_report_data->y[loop_i] = y;
-			g_target_report_data->w[loop_i] = w;
-			g_target_report_data->finger_id[loop_i] = 0;
+			g_target_report_data->p[loop_i].x = x;
+			g_target_report_data->p[loop_i].y = y;
+			g_target_report_data->p[loop_i].w = w;
+			g_target_report_data->p[loop_i].id = 0;
 
 			if (loop_i == 0 && ts->first_pressed == 1) {
 				ts->first_pressed = 2;
@@ -2267,9 +2045,9 @@ skip_pen_operation:
 	if (g_ts_dbg != 0) {
 		for (loop_i = 0; loop_i < 10; loop_i++)
 			D("DBG X=%d  Y=%d ID=%d\n",
-				g_target_report_data->x[loop_i],
-				g_target_report_data->y[loop_i],
-				g_target_report_data->finger_id[loop_i]);
+				g_target_report_data->p[loop_i].x,
+				g_target_report_data->p[loop_i].y,
+				g_target_report_data->p[loop_i].id);
 
 		D("DBG finger number %d\n", g_target_report_data->finger_num);
 	}
@@ -2300,6 +2078,11 @@ static int himax_parse_report_data(struct himax_ts_data *ts,
 		ts->hx_point_num =
 			hx_touch_data->hx_coord_buf[HX_TOUCH_INFO_POINT_CNT]
 			& 0x0f;
+
+	if (ic_data->HX_STYLUS_FUNC) {
+		p_stylus_num = ts->hx_stylus_num;
+		ts->hx_stylus_num = 0;
+	}
 
 	switch (ts_path) {
 	case HX_REPORT_COORD:
@@ -2350,21 +2133,23 @@ static void himax_report_all_leave_event(struct himax_ts_data *ts)
 }
 
 /* start report_point*/
-static void himax_finger_report(struct himax_ts_data *ts)
+static void himax_point_report(struct himax_ts_data *ts)
 {
 	int i = 0;
+	uint16_t slot = 0;
 	bool valid = false;
 
-
 	if (g_ts_dbg != 0) {
-		I("%s:start hx_touch_data->finger_num=%d\n",
-			__func__, hx_touch_data->finger_num);
+		I("%s:start hx_touch_data->finger_num=%d\n", __func__,
+		  hx_touch_data->finger_num);
 	}
-	for (i = 0; i < ts->nFinger_support; i++) {
-		if (g_target_report_data->x[i] >= 0
-		&& g_target_report_data->x[i] <= ts->pdata->abs_x_max
-		&& g_target_report_data->y[i] >= 0
-		&& g_target_report_data->y[i] <= ts->pdata->abs_y_max)
+	for (i = 0; i < ts->nFinger_support; i++, slot++) {
+		if (g_target_report_data->p[i].x >= 0 &&
+		    g_target_report_data->p[i].x <=
+			    ts->pdata->abs_x_max &&
+		    g_target_report_data->p[i].y >= 0 &&
+		    g_target_report_data->p[i].y <=
+			    ts->pdata->abs_y_max)
 			valid = true;
 		else
 			valid = false;
@@ -2373,9 +2158,9 @@ static void himax_finger_report(struct himax_ts_data *ts)
 		if (valid) {
 			if (g_ts_dbg != 0) {
 				I("report_data->x[i]=%d,y[i]=%d,w[i]=%d",
-					g_target_report_data->x[i],
-					g_target_report_data->y[i],
-					g_target_report_data->w[i]);
+				  g_target_report_data->p[i].x,
+				  g_target_report_data->p[i].y,
+				  g_target_report_data->p[i].w);
 			}
 #if !defined(HX_PROTOCOL_A)
 			input_mt_slot(ts->input_dev, i);
@@ -2383,24 +2168,24 @@ static void himax_finger_report(struct himax_ts_data *ts)
 			input_report_key(ts->input_dev, BTN_TOUCH, 1);
 #endif
 			input_report_abs(ts->input_dev, ABS_MT_TOUCH_MAJOR,
-					g_target_report_data->w[i]);
+					 g_target_report_data->p[i].w);
 #if !defined(HX_PROTOCOL_A)
 			input_report_abs(ts->input_dev, ABS_MT_WIDTH_MAJOR,
-					g_target_report_data->w[i]);
+					 g_target_report_data->p[i].w);
 			input_report_abs(ts->input_dev, ABS_MT_PRESSURE,
-					g_target_report_data->w[i]);
+					 g_target_report_data->p[i].w);
 #else
 			input_report_abs(ts->input_dev, ABS_MT_TRACKING_ID,
-					i + 1);
+					 i + 1);
 #endif
 			input_report_abs(ts->input_dev, ABS_MT_POSITION_X,
-					g_target_report_data->x[i]);
+					 g_target_report_data->p[i].x);
 			input_report_abs(ts->input_dev, ABS_MT_POSITION_Y,
-					g_target_report_data->y[i]);
+					 g_target_report_data->p[i].y);
 #if !defined(HX_PROTOCOL_A)
-			ts->last_slot = i;
+			ts->last_slot = slot;
 			input_mt_report_slot_state(ts->input_dev,
-					MT_TOOL_FINGER, 1);
+						   MT_TOOL_FINGER, 1);
 #else
 			input_mt_sync(ts->input_dev);
 #endif
@@ -2411,7 +2196,7 @@ static void himax_finger_report(struct himax_ts_data *ts)
 			input_report_abs(ts->input_dev, ABS_MT_WIDTH_MAJOR, 0);
 			input_report_abs(ts->input_dev, ABS_MT_PRESSURE, 0);
 			input_mt_report_slot_state(ts->input_dev,
-					MT_TOOL_FINGER, 0);
+						   MT_TOOL_FINGER, 0);
 #endif
 		}
 	}
@@ -2420,132 +2205,21 @@ static void himax_finger_report(struct himax_ts_data *ts)
 #endif
 	input_sync(ts->input_dev);
 
-	if (!ic_data->HX_PEN_FUNC)
-		goto skip_pen_operation;
-
-	valid = false;
-
-	if (g_target_report_data->p_x[0] >= 0
-	&& g_target_report_data->p_x[0] <= ts->pdata->abs_x_max
-	&& g_target_report_data->p_y[0] >= 0
-	&& g_target_report_data->p_y[0] <= ts->pdata->abs_y_max
-	&& (g_target_report_data->p_on[0] == 1))
-		valid = true;
-	else
-		valid = false;
-
-	if (g_ts_dbg != 0)
-		I("pen valid=%d\n", valid);
-
-	if (valid) {/*Pen down*/
-		if (g_ts_dbg != 0)
-			I("p_x[i]=%d, p_y[i]=%d, p_w[i]=%d\n",
-					g_target_report_data->p_x[0],
-					g_target_report_data->p_y[0],
-					g_target_report_data->p_w[0]);
-
-		input_report_abs(ts->hx_pen_dev, ABS_X,
-				g_target_report_data->p_x[0]);
-		input_report_abs(ts->hx_pen_dev, ABS_Y,
-				g_target_report_data->p_y[0]);
-
-		if (g_target_report_data->p_btn[0] !=
-		g_target_report_data->pre_p_btn) {
-			if (g_ts_dbg != 0)
-				I("BTN_STYLUS:%d\n",
-					g_target_report_data->p_btn[0]);
-
-			input_report_key(ts->hx_pen_dev, BTN_STYLUS,
-					g_target_report_data->p_btn[0]);
-
-			g_target_report_data->pre_p_btn =
-					g_target_report_data->p_btn[0];
-		} else {
-			if (g_ts_dbg != 0)
-				I("BTN_STYLUS status no change, value=%d!\n",
-						g_target_report_data->p_btn[0]);
-		}
-
-		if (g_target_report_data->p_btn2[0]
-		!= g_target_report_data->pre_p_btn2) {
-			if (g_ts_dbg != 0)
-				I("BTN_STYLUS2:%d\n",
-					g_target_report_data->p_btn2[0]);
-
-			input_report_key(ts->hx_pen_dev, BTN_STYLUS2,
-					g_target_report_data->p_btn2[0]);
-
-			g_target_report_data->pre_p_btn2 =
-					g_target_report_data->p_btn2[0];
-		} else {
-			if (g_ts_dbg != 0)
-				I("BTN_STYLUS2 status no change, value=%d!\n",
-					g_target_report_data->p_btn2[0]);
-		}
-		input_report_abs(ts->hx_pen_dev, ABS_TILT_X,
-				g_target_report_data->p_tilt_x[0]);
-
-		input_report_abs(ts->hx_pen_dev, ABS_TILT_Y,
-				g_target_report_data->p_tilt_y[0]);
-
-		input_report_key(ts->hx_pen_dev, BTN_TOOL_PEN, 1);
-
-		if (g_target_report_data->p_hover[0] == 0) {
-			input_report_key(ts->hx_pen_dev, BTN_TOUCH, 1);
-			input_report_abs(ts->hx_pen_dev, ABS_DISTANCE, 0);
-			input_report_abs(ts->hx_pen_dev, ABS_PRESSURE,
-					g_target_report_data->p_w[0]);
-		} else {
-			input_report_key(ts->hx_pen_dev, BTN_TOUCH, 0);
-			input_report_abs(ts->hx_pen_dev, ABS_DISTANCE, 1);
-			input_report_abs(ts->hx_pen_dev, ABS_PRESSURE, 0);
-		}
-	} else {/*Pen up*/
-		g_target_report_data->pre_p_btn = 0;
-		g_target_report_data->pre_p_btn2 = 0;
-		input_report_key(ts->hx_pen_dev, BTN_STYLUS, 0);
-		input_report_key(ts->hx_pen_dev, BTN_STYLUS2, 0);
-		input_report_key(ts->hx_pen_dev, BTN_TOUCH, 0);
-		input_report_abs(ts->hx_pen_dev, ABS_PRESSURE, 0);
-		input_sync(ts->hx_pen_dev);
-
-		input_report_abs(ts->hx_pen_dev, ABS_DISTANCE, 0);
-		input_report_key(ts->hx_pen_dev, BTN_TOOL_RUBBER, 0);
-		input_report_key(ts->hx_pen_dev, BTN_TOOL_PEN, 0);
-		input_report_abs(ts->hx_pen_dev, ABS_PRESSURE, 0);
-	}
-	input_sync(ts->hx_pen_dev);
-
-skip_pen_operation:
-
 	if (g_ts_dbg != 0)
 		I("%s:end\n", __func__);
 }
 
-static void himax_finger_leave(struct himax_ts_data *ts)
+static void himax_point_leave(struct himax_ts_data *ts)
 {
 #if !defined(HX_PROTOCOL_A)
-	int32_t loop_i = 0;
+	int32_t i = 0;
 #endif
 
 	if (g_ts_dbg != 0)
 		I("%s: start!\n", __func__);
-#if defined(HX_PALM_REPORT)
-	if (himax_palm_detect(hx_touch_data->hx_coord_buf) == PALM_REPORT) {
-		I(" %s HX_PALM_REPORT KEY power event press\n", __func__);
-		input_report_key(ts->input_dev, KEY_POWER, 1);
-		input_sync(ts->input_dev);
-		msleep(100);
-
-		I(" %s HX_PALM_REPORT KEY power event release\n", __func__);
-		input_report_key(ts->input_dev, KEY_POWER, 0);
-		input_sync(ts->input_dev);
-		return;
-	}
-#endif
 
 	hx_touch_data->finger_on = 0;
-	g_target_report_data->finger_on  = 0;
+	g_target_report_data->finger_on = 0;
 	g_target_report_data->finger_num = 0;
 	AA_press = 0;
 
@@ -2553,8 +2227,8 @@ static void himax_finger_leave(struct himax_ts_data *ts)
 	input_mt_sync(ts->input_dev);
 #endif
 #if !defined(HX_PROTOCOL_A)
-	for (loop_i = 0; loop_i < ts->nFinger_support; loop_i++) {
-		input_mt_slot(ts->input_dev, loop_i);
+	for (i = 0; i < ts->nFinger_support; i++) {
+		input_mt_slot(ts->input_dev, i);
 		input_report_abs(ts->input_dev, ABS_MT_TOUCH_MAJOR, 0);
 		input_report_abs(ts->input_dev, ABS_MT_WIDTH_MAJOR, 0);
 		input_report_abs(ts->input_dev, ABS_MT_PRESSURE, 0);
@@ -2567,67 +2241,176 @@ static void himax_finger_leave(struct himax_ts_data *ts)
 	if (ts->first_pressed == 1) {
 		ts->first_pressed = 2;
 		I("E1@%d, %d\n", ts->pre_finger_data[0][0],
-				ts->pre_finger_data[0][1]);
+		  ts->pre_finger_data[0][1]);
 	}
-
-	/*if (ts->debug_log_level & BIT(1))*/
-	/*	himax_log_touch_event(x, y, w, loop_i, EN_NoiseFilter,*/
-	/*			HX_FINGER_LEAVE); */
 
 	input_report_key(ts->input_dev, BTN_TOUCH, 0);
 	input_sync(ts->input_dev);
 
-	if (ic_data->HX_PEN_FUNC) {
-		input_report_key(ts->hx_pen_dev, BTN_STYLUS, 0);
-		input_report_key(ts->hx_pen_dev, BTN_TOUCH, 0);
-		input_report_abs(ts->hx_pen_dev, ABS_PRESSURE, 0);
-		input_sync(ts->hx_pen_dev);
-
-		input_report_abs(ts->hx_pen_dev, ABS_DISTANCE, 0);
-		input_report_abs(ts->hx_pen_dev, ABS_TILT_X, 0);
-		input_report_abs(ts->hx_pen_dev, ABS_TILT_Y, 0);
-		input_report_key(ts->hx_pen_dev, BTN_TOOL_RUBBER, 0);
-		input_report_key(ts->hx_pen_dev, BTN_TOOL_PEN, 0);
-		input_sync(ts->hx_pen_dev);
-	}
-
 	if (g_ts_dbg != 0)
 		I("%s: end!\n", __func__);
-
-
 }
 
-static void himax_report_points(struct himax_ts_data *ts)
+static void himax_stylus_report(struct himax_ts_data *ts)
+{
+	bool valid = false;
+
+	if (g_ts_dbg != 0) {
+		I("%s:start hx_touch_data->stylus_num=%d\n", __func__,
+		  ts->hx_stylus_num);
+	}
+
+	if (g_target_report_data->s[0].x >= 0 &&
+	    g_target_report_data->s[0].x <=
+		    ts->pdata->abs_x_max &&
+	    g_target_report_data->s[0].y >= 0 &&
+	    g_target_report_data->s[0].y <=
+		    ts->pdata->abs_y_max &&
+	    (g_target_report_data->s[0].on == 1))
+		valid = true;
+	else
+		valid = false;
+
+	if (g_ts_dbg != 0)
+		I("stylus valid=%d\n", valid);
+
+	if (valid) { /*stylus down*/
+		if (g_ts_dbg != 0)
+			I("s[i].x=%d, s[i].y=%d, s[i].w=%d\n",
+			  g_target_report_data->s[0].x,
+			  g_target_report_data->s[0].y,
+			  g_target_report_data->s[0].w);
+
+		input_report_abs(ts->stylus_dev, ABS_X,
+				 g_target_report_data->s[0].x);
+		input_report_abs(ts->stylus_dev, ABS_Y,
+				 g_target_report_data->s[0].y);
+
+		if (g_target_report_data->s[0].btn !=
+		    g_target_report_data->s[0].pre_btn) {
+			if (g_ts_dbg != 0)
+				I("BTN_STYLUS:%d\n",
+				  g_target_report_data->s[0].btn);
+
+			input_report_key(ts->stylus_dev, BTN_STYLUS,
+					 g_target_report_data->s[0].btn);
+
+			g_target_report_data->s[0].pre_btn =
+				g_target_report_data->s[0].btn;
+		} else {
+			if (g_ts_dbg != 0)
+				I("BTN_STYLUS status is %d!\n",
+				  g_target_report_data->s[0].btn);
+		}
+
+		if (g_target_report_data->s[0].btn2 !=
+		    g_target_report_data->s[0].pre_btn2) {
+			if (g_ts_dbg != 0)
+				I("BTN_STYLUS2:%d\n",
+				  g_target_report_data->s[0].btn2);
+
+			input_report_key(ts->stylus_dev, BTN_STYLUS2,
+					 g_target_report_data->s[0].btn2);
+
+			g_target_report_data->s[0].pre_btn2 =
+				g_target_report_data->s[0].btn2;
+		} else {
+			if (g_ts_dbg != 0)
+				I("BTN_STYLUS2 status is %d!\n",
+				  g_target_report_data->s[0].btn2);
+		}
+		input_report_abs(ts->stylus_dev, ABS_TILT_X,
+				 g_target_report_data->s[0].tilt_x);
+
+		input_report_abs(ts->stylus_dev, ABS_TILT_Y,
+				 g_target_report_data->s[0].tilt_y);
+
+		input_report_key(ts->stylus_dev, BTN_TOOL_PEN, 1);
+
+		if (g_target_report_data->s[0].hover == 0) {
+			input_report_key(ts->stylus_dev, BTN_TOUCH, 1);
+			input_report_abs(ts->stylus_dev, ABS_DISTANCE, 0);
+			input_report_abs(ts->stylus_dev, ABS_PRESSURE,
+					 g_target_report_data->s[0].w);
+		} else {
+			input_report_key(ts->stylus_dev, BTN_TOUCH, 0);
+			input_report_abs(ts->stylus_dev, ABS_DISTANCE, 1);
+			input_report_abs(ts->stylus_dev, ABS_PRESSURE, 0);
+		}
+	} else { /*Pen up*/
+		g_target_report_data->s[0].pre_btn = 0;
+		g_target_report_data->s[0].pre_btn2 = 0;
+		input_report_key(ts->stylus_dev, BTN_STYLUS, 0);
+		input_report_key(ts->stylus_dev, BTN_STYLUS2, 0);
+		input_report_key(ts->stylus_dev, BTN_TOUCH, 0);
+		input_report_abs(ts->stylus_dev, ABS_PRESSURE, 0);
+		input_sync(ts->stylus_dev);
+
+		input_report_abs(ts->stylus_dev, ABS_DISTANCE, 0);
+		input_report_key(ts->stylus_dev, BTN_TOOL_RUBBER, 0);
+		input_report_key(ts->stylus_dev, BTN_TOOL_PEN, 0);
+		input_report_abs(ts->stylus_dev, ABS_PRESSURE, 0);
+	}
+	input_sync(ts->stylus_dev);
+
+	if (g_ts_dbg != 0)
+		I("%s:end\n", __func__);
+}
+
+static void himax_stylus_leave(struct himax_ts_data *ts)
 {
 	if (g_ts_dbg != 0)
 		I("%s: start!\n", __func__);
 
-	if (ts->hx_point_num != 0)
-		himax_finger_report(ts);
-	else
-		himax_finger_leave(ts);
+	g_target_report_data->s[0].pre_btn = 0;
+	g_target_report_data->s[0].pre_btn2 = 0;
+	input_report_key(ts->stylus_dev, BTN_STYLUS, 0);
+	input_report_key(ts->stylus_dev, BTN_STYLUS2, 0);
+	input_report_key(ts->stylus_dev, BTN_TOUCH, 0);
+	input_report_abs(ts->stylus_dev, ABS_PRESSURE, 0);
+	input_sync(ts->stylus_dev);
 
-	Last_EN_NoiseFilter = EN_NoiseFilter;
+	input_report_abs(ts->stylus_dev, ABS_DISTANCE, 0);
+	input_report_abs(ts->stylus_dev, ABS_TILT_X, 0);
+	input_report_abs(ts->stylus_dev, ABS_TILT_Y, 0);
+	input_report_key(ts->stylus_dev, BTN_TOOL_RUBBER, 0);
+	input_report_key(ts->stylus_dev, BTN_TOOL_PEN, 0);
+	input_sync(ts->stylus_dev);
 
 	if (g_ts_dbg != 0)
 		I("%s: end!\n", __func__);
 }
-/* end report_points*/
 
 int himax_report_data(struct himax_ts_data *ts, int ts_path, int ts_status)
 {
 	if (g_ts_dbg != 0)
 		I("%s: Entering, ts_status=%d!\n", __func__, ts_status);
 
-	if (ts_path == HX_REPORT_COORD || ts_path == HX_REPORT_COORD_RAWDATA) {
+	switch (ts_path) {
+	case HX_REPORT_COORD:
+	case HX_REPORT_COORD_RAWDATA:
 		/* Touch Point information */
-		himax_report_points(ts);
 
+		if (ts->hx_point_num != 0)
+			himax_point_report(ts);
+		else if (ts->hx_point_num == 0 && p_point_num != 0)
+			himax_point_leave(ts);
+
+		if (ic_data->HX_STYLUS_FUNC) {
+			if (ts->hx_stylus_num != 0)
+				himax_stylus_report(ts);
+			else if (ts->hx_stylus_num == 0 && p_stylus_num != 0)
+				himax_stylus_leave(ts);
+		}
+
+		Last_EN_NoiseFilter = EN_NoiseFilter;
+		break;
 #if defined(HX_SMART_WAKEUP)
-	} else if (ts_path == HX_REPORT_SMWP_EVENT) {
+	case HX_REPORT_SMWP_EVENT:
 		himax_wake_event_report();
+		break;
 #endif
-	} else {
+	default:
 		E("%s:Fail Path!\n", __func__);
 		ts_status = HX_PATH_FAIL;
 	}
@@ -2744,34 +2527,71 @@ enum hrtimer_restart himax_ts_timer_func(struct hrtimer *timer)
 #if defined(HX_BOOT_UPGRADE) || defined(HX_ZERO_FLASH)
 static void himax_boot_upgrade(struct work_struct *work)
 {
+#if defined(HX_BOOT_UPGRADE) || defined(HX_ZERO_FLASH)
 	int fw_sts = -1;
+#endif
 
+#if defined(__EMBEDDED_FW__)
+	g_embedded_fw.size = (size_t)_binary___Himax_firmware_bin_end -
+			     (size_t)_binary___Himax_firmware_bin_start;
+#endif
+
+#if defined(HX_ZERO_FLASH)
+	g_boot_upgrade_flag = true;
+#else
+	if (hx_chk_flash_sts(ic_data->flash_size) == 1) {
+		E("%s: check flash fail, please upgrade FW\n", __func__);
+#if defined(HX_BOOT_UPGRADE)
+		g_boot_upgrade_flag = true;
+#else
+		goto END;
+#endif
+	} else {
+		g_core_fp.fp_reload_disable(0);
+		g_core_fp.fp_power_on_init();
+		g_core_fp.fp_read_FW_ver();
+		g_core_fp.fp_tp_info_check();
+	}
+#endif
+
+#if defined(HX_BOOT_UPGRADE) || defined(HX_ZERO_FLASH)
 	fw_sts = i_get_FW();
 	if (fw_sts < NO_ERR)
-		return;
+		goto END;
 
 	g_core_fp.fp_bin_desc_get((unsigned char *)hxfw->data, HX1K);
 
+#if defined(HX_BOOT_UPGRADE)
+	if (g_boot_upgrade_flag == false) {
+		if (himax_auto_update_check() == 0)
+			g_boot_upgrade_flag = true;
+	}
+#endif
+
 	if (g_boot_upgrade_flag == true) {
-		I("%s: Forced upgrade\n", __func__);
-		goto UPDATE_FW;
+		if (i_update_FW() <= 0) {
+			E("%s: Update FW fail\n", __func__);
+		} else {
+			I("%s: Update FW success\n", __func__);
+#if !defined(HX_ALG_OVERLAY)
+			g_core_fp.fp_reload_disable(0);
+			g_core_fp.fp_power_on_init();
+#endif
+			g_core_fp.fp_read_FW_ver();
+			g_core_fp.fp_tp_info_check();
+		}
 	}
 
-	if (himax_auto_update_check() != 0)
-		goto SKIP_UPDATE_FW;
-
-UPDATE_FW:
-	if (i_update_FW() <= 0)
-		E("%s: Update FW fail\n", __func__);
-	else
-		I("%s: Update FW success\n", __func__);
-
-SKIP_UPDATE_FW:
 	if (fw_sts == NO_ERR)
 		release_firmware(hxfw);
 	hxfw = NULL;
+#endif
 
+END:
+	ic_boot_done = 1;
+	himax_int_enable(1);
 }
+
 #endif
 
 #if !defined(HX_ZERO_FLASH)
@@ -2826,30 +2646,18 @@ static void himax_resume_work_func(struct work_struct *work)
 
 #endif
 
-static void himax_AlgOnoff_write(int alg_enable)
+int hx_ic_register(void)
 {
-
-	uint8_t tmp_addr[DATA_LEN_4] = {0x8C,0x74,0x00,0x10};
-	uint8_t tmp_dataclr[DATA_LEN_4] = {0x00,0x00,0x00,0x00};
-	uint8_t tmp_password[DATA_LEN_4] = {0x5A,0xA5,0x5A,0xA5};
-
-
-	if (alg_enable){
-		I("%s: alg_enable = %d.\n", __func__, alg_enable);
-		g_core_fp.fp_register_write(tmp_addr, 4, tmp_password, 0);
-	}else{
-		I("%s: alg_enable = %d.\n", __func__, alg_enable);
-		g_core_fp.fp_register_write(tmp_addr, 4, tmp_dataclr, 0);
-	}
+	return !_hx83112_init();
 }
+
 int himax_chip_common_init(void)
 {
 
-	int i = 0, ret = 0, idx = 0;
+	int i = 0, ret = 0;
 	int err = PROBE_FAIL;
 	struct himax_ts_data *ts = private_ts;
-	struct himax_i2c_platform_data *pdata;
-	struct himax_chip_entry *entry;
+	struct himax_platform_data *pdata;
 
 	I("Prepare kernel fp\n");
 	kp_getname_kernel = (void *)kallsyms_lookup_name("getname_kernel");
@@ -2868,13 +2676,6 @@ int himax_chip_common_init(void)
 		goto err_xfer_buff_fail;
 	}
 
-	/* Set pinctrl in active state */
-	if (ts->ts_pinctrl) {
-		ret = pinctrl_select_state(ts->ts_pinctrl,
-		ts->pinctrl_state_active);
-		if (ret < 0)
-			E("Failed to set pin in active state %d", ret);
-	}
 
 #if defined(__EMBEDDED_FW__)
 	g_embedded_fw.size = (size_t)_binary___Himax_firmware_bin_end -
@@ -2889,7 +2690,7 @@ int himax_chip_common_init(void)
 	}
 
 	I("PDATA START\n");
-	pdata = kzalloc(sizeof(struct himax_i2c_platform_data), GFP_KERNEL);
+	pdata = kzalloc(sizeof(struct himax_platform_data), GFP_KERNEL);
 
 	if (pdata == NULL) { /*Allocate Platform data space*/
 		err = -ENOMEM;
@@ -2902,6 +2703,9 @@ int himax_chip_common_init(void)
 		err = -ENOMEM;
 		goto err_dt_ic_data_fail;
 	}
+
+	memset(ic_data, 0xff, sizeof(*ic_data));
+	ic_data->flash_size = 128 * 1024;
 
 	/* allocate report data */
 	hx_touch_data = kzalloc(sizeof(struct himax_report_data), GFP_KERNEL);
@@ -2942,40 +2746,10 @@ int himax_chip_common_init(void)
 #endif
 
 	g_hx_chip_inited = 0;
-	idx = himax_get_ksym_idx();
-	if (idx >= 0) {
-		if (isEmpty(idx) != 0) {
-			I("%s: no chip registered, please insmod ic.ko!\n",
-					__func__);
-			goto error_ic_detect_failed;
-		}
-		entry = get_chip_entry_by_index(idx);
-
-		for (i = 0; i < entry->hx_ic_dt_num; i++) {
-			if (entry->core_chip_dt[i].fp_chip_detect != NULL) {
-				if (entry->core_chip_dt[i].fp_chip_detect()) {
-					I("%s: chip found! list_num=%d\n",
-							__func__, i);
-					goto found_hx_chip;
-				} else {
-					I("%s:num=%d,chip NOT found! go Next\n",
-							__func__, i);
-					continue;
-				}
-			}
-		}
-	} else {
-		I("%s: No available chip exist!\n", __func__);
+	if (hx_ic_register() != NO_ERR)
 		goto error_ic_detect_failed;
-	}
-
-	if (i == entry->hx_ic_dt_num) {
-		E("%s: chip detect failed!\n", __func__);
-		goto error_ic_detect_failed;
-	}
 	private_ts->notouch_frame = 0;
 	private_ts->ic_notouch_frame = 0;
-found_hx_chip:
 	if (g_core_fp.fp_chip_init != NULL) {
 		g_core_fp.fp_chip_init();
 	} else {
@@ -2983,29 +2757,13 @@ found_hx_chip:
 		goto error_ic_detect_failed;
 	}
 
-#if defined(HX_ZERO_FLASH)
-	g_boot_upgrade_flag = 1;
-#else
-	if (hx_chk_flash_sts() == 1) {
-		E("%s: check flash fail, please upgrade FW\n", __func__);
-	#if defined(HX_BOOT_UPGRADE)
-		g_boot_upgrade_flag = 1;
-	#endif
-	}
-#endif
-
-#if defined(HX_ZERO_FLASH) || defined(HX_BOOT_UPGRADE)
-	if (!g_boot_upgrade_flag) {
-#endif
-		g_core_fp.fp_power_on_init();
-		g_core_fp.fp_read_FW_ver();
-#if defined(HX_ZERO_FLASH) || defined(HX_BOOT_UPGRADE)
-	}
-#endif
 	g_core_fp.fp_touch_information();
-	g_core_fp.fp_calc_touch_data_size();
+	spin_lock_init(&ts->irq_lock);
+	if (himax_ts_register_interrupt())
+		goto error_ic_detect_failed;
 
 #if defined(HX_BOOT_UPGRADE) || defined(HX_ZERO_FLASH)
+	himax_int_enable(0);
 	ts->himax_boot_upgrade_wq =
 		create_singlethread_workqueue("HX_boot_upgrade");
 	if (!ts->himax_boot_upgrade_wq) {
@@ -3015,7 +2773,7 @@ found_hx_chip:
 	}
 	INIT_DELAYED_WORK(&ts->work_boot_upgrade, himax_boot_upgrade);
 	queue_delayed_work(ts->himax_boot_upgrade_wq, &ts->work_boot_upgrade,
-			msecs_to_jiffies(2000));
+			msecs_to_jiffies(200));
 #endif
 
 #if defined(HX_CONTAINER_SPEED_UP)
@@ -3035,7 +2793,7 @@ found_hx_chip:
  *		goto err_detect_failed;
  *	}
  */
-	himax_AlgOnoff_write(1);
+	g_core_fp.fp_calc_touch_data_size();
 #if defined(CONFIG_OF)
 	ts->pdata->abs_pressure_min        = 0;
 	ts->pdata->abs_pressure_max        = 200;
@@ -3060,30 +2818,6 @@ found_hx_chip:
 	I("%s: Use Protocol Type %c\n", __func__,
 		ts->protocol_type == PROTOCOL_TYPE_A ? 'A' : 'B');
 
-	ret = himax_input_register(ts);
-	if (ret) {
-		E("%s: Unable to register %s input device\n",
-			__func__, ts->input_dev->name);
-		goto err_input_register_device_failed;
-	}
-
-	spin_lock_init(&ts->irq_lock);
-	ts->initialized = true;
-
-#if defined(HX_CONFIG_FB) || defined(HX_CONFIG_DRM)
-	ts->himax_att_wq = create_singlethread_workqueue("HMX_ATT_request");
-
-	if (!ts->himax_att_wq) {
-		E(" allocate himax_att_wq failed\n");
-		err = -ENOMEM;
-		goto err_get_intr_bit_failed;
-	}
-	I("register fb  \n");
-	INIT_DELAYED_WORK(&ts->work_att, himax_fb_register);
-	queue_delayed_work(ts->himax_att_wq, &ts->work_att,
-			msecs_to_jiffies(15000));
-#endif
-
 #if defined(HX_SMART_WAKEUP)
 	ts->SMWP_enable = 0;
 	wakeup_source_init(&ts->ts_SMWP_wake_lock, HIMAX_common_NAME);
@@ -3097,33 +2831,47 @@ found_hx_chip:
 		goto err_creat_proc_file_failed;
 	}
 
-	himax_ts_register_interrupt();
+	ret = himax_input_register(ts);
+	if (ret) {
+		E("%s: Unable to register input device\n", __func__);
+		goto err_input_register_device_failed;
+	}
+
+	ts->initialized = true;
+
+#if defined(HX_CONFIG_FB) || defined(HX_CONFIG_DRM)
+	ts->himax_att_wq = create_singlethread_workqueue("HMX_ATT_request");
+
+	if (!ts->himax_att_wq) {
+		E(" allocate himax_att_wq failed\n");
+		err = -ENOMEM;
+		goto err_get_intr_bit_failed;
+	}
+	I("register fb  \n");
+	INIT_DELAYED_WORK(&ts->work_att, himax_fb_register);
+	queue_delayed_work(ts->himax_att_wq, &ts->work_att, 0);
+#endif
 
 #if defined(CONFIG_TOUCHSCREEN_HIMAX_DEBUG)
 	if (himax_debug_init())
 		E(" %s: debug initial failed!\n", __func__);
 #endif
 
-#if defined(HX_BOOT_UPGRADE) || defined(HX_ZERO_FLASH)
-	if (g_boot_upgrade_flag)
-		himax_int_enable(0);
-#endif
 	g_hx_chip_inited = true;
 	return 0;
 
+#if defined(HX_CONFIG_FB) || defined(HX_CONFIG_DRM)
+err_get_intr_bit_failed:
+	input_unregister_device(ts->input_dev);
+	if (ic_data->HX_STYLUS_FUNC)
+		input_unregister_device(ts->stylus_dev);
+#endif
+err_input_register_device_failed:
+	himax_common_proc_deinit();
 err_creat_proc_file_failed:
 #if defined(HX_SMART_WAKEUP)
 	wakeup_source_trash(&ts->ts_SMWP_wake_lock);
 #endif
-#if defined(HX_CONFIG_FB) || defined(HX_CONFIG_DRM)
-	cancel_delayed_work_sync(&ts->work_att);
-	destroy_workqueue(ts->himax_att_wq);
-err_get_intr_bit_failed:
-#endif
-err_input_register_device_failed:
-	input_free_device(ts->input_dev);
-/*err_detect_failed:*/
-
 #if defined(HX_CONTAINER_SPEED_UP)
 	cancel_delayed_work_sync(&ts->ts_int_work);
 	destroy_workqueue(ts->ts_int_workqueue);
@@ -3135,7 +2883,7 @@ err_create_ts_resume_wq_failed:
 	destroy_workqueue(ts->himax_boot_upgrade_wq);
 err_boot_upgrade_wq_failed:
 #endif
-
+	himax_ts_unregister_interrupt();
 error_ic_detect_failed:
 	himax_gpio_power_deconfig(pdata);
 #if !defined(CONFIG_OF)
@@ -3145,18 +2893,6 @@ err_alloc_dt_pdata_failed:
 	kfree(hx_touch_data);
 	hx_touch_data = NULL;
 err_alloc_touch_data_failed:
-	if (ts->ts_pinctrl) {
-		if (IS_ERR_OR_NULL(ts->pinctrl_state_release)) {
-			devm_pinctrl_put(ts->ts_pinctrl);
-			ts->ts_pinctrl = NULL;
-		} else {
-			err = pinctrl_select_state(ts->ts_pinctrl,
-					ts->pinctrl_state_release);
-			if (err)
-				E("failed to select relase pinctrl state %d\n",
-					err);
-		}
-	}
 	kfree(ic_data);
 	ic_data = NULL;
 err_dt_ic_data_fail:
@@ -3230,18 +2966,6 @@ void himax_chip_common_deinit(void)
 	if (himax_mcu_cmd_struct_free)
 		himax_mcu_cmd_struct_free();
 
-	if (ts->ts_pinctrl) {
-		if (IS_ERR_OR_NULL(ts->pinctrl_state_release)) {
-			devm_pinctrl_put(ts->ts_pinctrl);
-			ts->ts_pinctrl = NULL;
-		} else {
-			ret = pinctrl_select_state(ts->ts_pinctrl,
-					ts->pinctrl_state_release);
-			if (ret)
-				E("failed to select relase pinctrl state %d\n",
-					ret);
-		}
-	}
 
 	kfree(hx_touch_data);
 	hx_touch_data = NULL;
@@ -3262,47 +2986,29 @@ void himax_chip_common_deinit(void)
 
 int himax_chip_common_suspend(struct himax_ts_data *ts)
 {
-	int ret;
-
 	if (ts->suspended) {
-		I("%s: Already suspended. Skipped.\n", __func__);
+		I("%s: Already suspended, skip...\n", __func__);
 		goto END;
 	} else {
 		ts->suspended = true;
-		I("%s: enter\n", __func__);
 	}
 
 	if (debug_data != NULL && debug_data->flash_dump_going == true) {
-		I("[himax] %s: Flash dump is going, reject suspend\n",
-				__func__);
+		I("%s: It is dumping flash, reject suspend\n", __func__);
 		goto END;
 	}
 
-#if defined(HX_SMART_WAKEUP)\
-	|| defined(HX_HIGH_SENSE)\
-	|| defined(HX_USB_DETECT_GLOBAL)
-#if !defined(HX_RESUME_SEND_CMD)
-	g_core_fp.fp_resend_cmd_func(ts->suspended);
-#endif
-#endif
-#if defined(HX_SMART_WAKEUP)
-
-	if (ts->SMWP_enable) {
-#if defined(HX_CODE_OVERLAY)
-		if (ts->in_self_test == 0)
-			g_core_fp.fp_0f_overlay(2, 0);
-#endif
-		if (g_core_fp._ap_notify_fw_sus != NULL)
-			g_core_fp._ap_notify_fw_sus(1);
+	if (ts->in_self_test == 1) {
 		atomic_set(&ts->suspend_mode, 1);
 		ts->pre_finger_mask = 0;
-		I("[himax] %s: SMART_WAKEUP enable, reject suspend\n",
-				__func__);
+		if (g_core_fp._ap_notify_fw_sus != NULL)
+			g_core_fp._ap_notify_fw_sus(1);
+		ts->suspend_resume_done = 1;
 		goto END;
 	}
 
-#endif
 	himax_int_enable(0);
+	himax_report_all_leave_event(ts);
 	if (g_core_fp.fp_suspend_ic_action != NULL)
 		g_core_fp.fp_suspend_ic_action();
 
@@ -3318,21 +3024,11 @@ int himax_chip_common_suspend(struct himax_ts_data *ts)
 	atomic_set(&ts->suspend_mode, 1);
 	ts->pre_finger_mask = 0;
 
-	if (ts->ts_pinctrl) {
-		ret = pinctrl_select_state(ts->ts_pinctrl,
-				ts->pinctrl_state_suspend);
-		if (ret < 0)
-			E("Failed to get idle pinctrl state %d\n", ret);
-	}
-
 	if (ts->pdata)
 		if (ts->pdata->powerOff3V3 && ts->pdata->power)
 			ts->pdata->power(0);
 
 END:
-	if (ts->in_self_test == 1)
-		ts->suspend_resume_done = 1;
-
 	I("%s: END\n", __func__);
 
 	return 0;
@@ -3340,32 +3036,27 @@ END:
 
 int himax_chip_common_resume(struct himax_ts_data *ts)
 {
-#if defined(HX_RESUME_SET_FW)
-	int result = 0;
-#endif
-	int ret;
-
-	I("%s: enter\n", __func__);
-
 	if (ts->suspended == false) {
-		I("%s: It had entered resume, skip this step\n", __func__);
+		I("%s: Already resumed, skip...\n", __func__);
 		goto END;
 	} else {
 		ts->suspended = false;
 	}
 
-#if defined(HX_EXCP_RECOVERY)
-		/* continuous N times record, not total N times. */
-		g_zero_event_count = 0;
-#endif
-	if (ts->ts_pinctrl) {
-		ret = pinctrl_select_state(ts->ts_pinctrl,
-				ts->pinctrl_state_active);
-		if (ret < 0) {
-			E("Cannot get default pinctrl state %d\n", ret);
-			return ret;
-		}
+	if (ts->in_self_test == 1) {
+		atomic_set(&ts->suspend_mode, 0);
+		ts->diag_cmd = 0;
+		if (g_core_fp._ap_notify_fw_sus != NULL)
+			g_core_fp._ap_notify_fw_sus(0);
+		ts->suspend_resume_done = 1;
+		goto END;
 	}
+
+#if defined(HX_EXCP_RECOVERY)
+	/* continuous N times record, not total N times. */
+	g_zero_event_count = 0;
+#endif
+
 	atomic_set(&ts->suspend_mode, 0);
 	ts->diag_cmd = 0;
 
@@ -3378,52 +3069,14 @@ int himax_chip_common_resume(struct himax_ts_data *ts)
 #endif
 
 #if defined(HX_RESUME_SET_FW)
-#if defined(HX_SMART_WAKEUP) && !defined(HX_SWU_RESUME_SET_FW)
-	if (!ts->SMWP_enable) {
-#endif
-		I("It will update fw after resume in zero flash mode!\n");
-		if (g_core_fp.fp_0f_operation_dirly != NULL) {
-			result = g_core_fp.fp_0f_operation_dirly();
-			if (result) {
-				E("Something wrong! Skip Update zero flash!\n");
-				goto ESCAPE_0F_UPDATE;
-			}
-		}
-		if (g_core_fp.fp_reload_disable != NULL)
-			g_core_fp.fp_reload_disable(0);
-		if (g_core_fp.fp_sense_on != NULL)
-			g_core_fp.fp_sense_on(0x00);
-#if defined(HX_SMART_WAKEUP) && !defined(HX_SWU_RESUME_SET_FW)
-	}
-#endif
-#endif
-#if defined(HX_SMART_WAKEUP)\
-	|| defined(HX_HIGH_SENSE)\
-	|| defined(HX_USB_DETECT_GLOBAL)
-	if (g_core_fp.fp_resend_cmd_func != NULL)
-		g_core_fp.fp_resend_cmd_func(ts->suspended);
-
-#if defined(HX_CODE_OVERLAY)\
-	&& defined(HX_SMART_WAKEUP)
-	if (ts->SMWP_enable && ts->in_self_test == 0)
-		g_core_fp.fp_0f_overlay(3, 0);
-#endif
-	if (g_core_fp._ap_notify_fw_sus != NULL)
-		g_core_fp._ap_notify_fw_sus(0);
+	if (g_core_fp.fp_0f_op_file_dirly != NULL)
+		g_core_fp.fp_0f_op_file_dirly(g_fw_boot_upgrade_name);
 #endif
 	himax_report_all_leave_event(ts);
-
 	if (g_core_fp.fp_resume_ic_action != NULL)
 		g_core_fp.fp_resume_ic_action();
-	himax_AlgOnoff_write(1);
 	himax_int_enable(1);
-#if defined(HX_ZERO_FLASH) && defined(HX_RESUME_SET_FW)
-ESCAPE_0F_UPDATE:
-#endif
 END:
-	if (ts->in_self_test == 1)
-		ts->suspend_resume_done = 1;
-
 	I("%s: END\n", __func__);
 	return 0;
 }
